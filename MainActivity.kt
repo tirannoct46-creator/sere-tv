@@ -76,6 +76,7 @@ class MainActivity : Activity() {
         root.addView(home); root.addView(browse)
         setContentView(root)
         showHome()
+        if (lists().isEmpty() && source.isNotEmpty()) storeList("Lista 1")
         reload()
         checkUpdate()
     }
@@ -108,8 +109,10 @@ class MainActivity : Activity() {
         box.addView(logo, LinearLayout.LayoutParams(-1, dp(170)))
         box.addView(row(dp(80), button("TV", 22f) { section(0) }, button("Film", 22f) { section(1) }))
         box.addView(row(dp(80), button("Serie", 22f) { section(2) }, button("★ Preferiti", 22f) { favorites() }))
-        box.addView(row(dp(52), button("Accesso Xtream", 14f) { login() },
-            button("M3U", 14f) { askM3u() }, button("File", 14f) { pickFile() }))
+        box.addView(row(dp(56), button("Playlist", 14f) { playlists() },
+            button("Registrazioni", 14f) { recordings() }, button("Ferma REC", 14f) { stopRecording() }))
+        box.addView(row(dp(52), button("+ Xtream", 14f) { login() },
+            button("+ M3U", 14f) { askM3u() }, button("+ File", 14f) { pickFile() }))
         box.addView(TextView(this).apply {
             text = "Developed by NON SI PUO' FARE"; textSize = 14f
             setTextColor(Color.WHITE); gravity = Gravity.CENTER; setPadding(0, dp(12), 0, 0)
@@ -131,12 +134,13 @@ class MainActivity : Activity() {
         list.selector = ColorDrawable(0x80000000.toInt())
         list.isDrawSelectorOnTop = true
         list.setOnItemClickListener { _, _, i, _ -> open(shown[i]) }
-        list.setOnItemLongClickListener { _, _, i, _ -> toggleFavorite(shown[i]); true }
+        list.setOnItemLongClickListener { _, _, i, _ -> menu(shown[i]); true }
         panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(title)
             addView(row(dp(46), button("Home", 13f) { showHome() }, button("Categorie", 13f) { categories() },
                 button("Intero", 13f) { if (playing != null) setFull(true) }))
+            addView(row(dp(46), button("Aggiorna", 13f) { refresh() }, button("Ferma REC", 13f) { stopRecording() }))
             addView(search)
             addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
         }
@@ -216,6 +220,7 @@ class MainActivity : Activity() {
     }
 
     private fun section(i: Int) {
+        current = i
         if (source.isEmpty()) { say("Prima inserisci l'accesso o una lista"); return }
         if (source == "x") { fetch(KINDS[i]) { show(TITLES[i], it) }; return }
         val items = playlist.filter {
@@ -233,7 +238,7 @@ class MainActivity : Activity() {
     private fun ask(heading: String, fields: List<String>, done: (List<String>) -> Unit) {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val inputs = fields.map { f -> EditText(this).apply {
-            hint = f; setSingleLine(); setText(pref(f))
+            hint = f; setSingleLine()
             if (f == "password") inputType = 129
             box.addView(this)
         } }
@@ -244,12 +249,65 @@ class MainActivity : Activity() {
         }.show()
     }
 
-    private fun login() = ask("Xtream Codes", listOf("server", "utente", "password")) {
-        save("source", "x"); cache.clear(); reload(); say("Accesso salvato")
+    private var current = -1
+    private val keys = listOf("source", "nome", "server", "utente", "password", "url", "file")
+
+    private fun lists(): List<JSONObject> = JSONArray(pref("lists").ifEmpty { "[]" }).objects()
+    private fun writeLists(items: List<JSONObject>) = save("lists", JSONArray(items).toString())
+
+    private fun storeList(name: String) {
+        val items = lists().toMutableList()
+        val title = name.ifEmpty { "Lista ${items.size + 1}" }
+        save("nome", title); save("source", source)
+        val entry = JSONObject()
+        keys.forEach { entry.put(it, pref(it)) }
+        val i = items.indexOfFirst { it.optString("nome") == title }
+        if (i < 0) items.add(entry) else items[i] = entry
+        writeLists(items)
     }
-    private fun askM3u() = ask("Playlist M3U", listOf("url")) {
-        save("source", "m3u"); playlist = listOf(); reload()
+
+    private fun forget() {
+        request++
+        cache.clear(); playlist = listOf(); player.stop(); playing = null
     }
+
+    private fun activate(entry: JSONObject) {
+        forget()
+        keys.forEach { save(it, entry.optString(it)) }
+        reload()
+        say("Playlist: ${entry.optString("nome")}")
+    }
+
+    private fun playlists() {
+        val items = lists()
+        if (items.isEmpty()) { say("Aggiungi una playlist con i pulsanti +"); return }
+        val names = items.map {
+            val n = it.optString("nome")
+            if (n == pref("nome")) "● $n" else n
+        }
+        AlertDialog.Builder(this).setTitle("Cambia playlist")
+            .setItems(names.toTypedArray()) { _, i -> activate(items[i]) }
+            .setNeutralButton("Elimina...") { _, _ ->
+                AlertDialog.Builder(this).setTitle("Quale eliminare?")
+                    .setItems(names.toTypedArray()) { _, i ->
+                        val rest = items.filterIndexed { n, _ -> n != i }
+                        writeLists(rest)
+                        if (items[i].optString("nome") == pref("nome")) {
+                            if (rest.isNotEmpty()) activate(rest[0])
+                            else { forget(); keys.forEach { save(it, "") } }
+                        }
+                    }.show()
+            }.show()
+    }
+
+    private fun added(type: String, name: String) {
+        forget()
+        save("source", type); storeList(name); reload()
+    }
+    private fun login() = ask("Nuova playlist Xtream", listOf("nome", "server", "utente", "password")) {
+        added("x", it[0])
+    }
+    private fun askM3u() = ask("Nuova playlist M3U", listOf("nome", "url")) { added("m3u", it[0]) }
     private fun pickFile() {
         startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 1)
@@ -258,7 +316,18 @@ class MainActivity : Activity() {
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         val uri = data?.data ?: return
         runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-        save("file", uri.toString()); save("source", "file"); playlist = listOf(); reload()
+        save("file", uri.toString())
+        added("file", "File ${lists().size + 1}")
+    }
+
+    private fun refresh() {
+        val i = current
+        when {
+            i < 0 -> say("Apri TV, Film o Serie per aggiornare")
+            source == "x" -> { cache.remove(KINDS[i]); section(i) }
+            source == "m3u" -> load({ parse(get(pref("url"))) }) { playlist = it; section(i) }
+            source == "file" -> load({ readFile(Uri.parse(pref("file"))) }) { playlist = it; section(i) }
+        }
     }
 
     private fun <T> load(work: () -> T, done: (T) -> Unit) {
@@ -358,7 +427,7 @@ class MainActivity : Activity() {
             Item(it.getString("n"), it.getString("g"), it.getString("u"), it.optString("s"))
         }
     }
-    private fun favorites() = show("Preferiti", favoriteItems())
+    private fun favorites() { current = -1; show("Preferiti", favoriteItems()) }
 
     private fun toggleFavorite(item: Item) {
         val items = favoriteItems().toMutableList()
@@ -370,6 +439,54 @@ class MainActivity : Activity() {
         say(if (removed) "Rimosso dai preferiti" else "Aggiunto ai preferiti")
         if (title.text.toString() == "Preferiti") all = items
         render()
+    }
+
+    private fun menu(item: Item) {
+        if (title.text.toString() == "Registrazioni") {
+            AlertDialog.Builder(this).setTitle("Eliminare la registrazione?")
+                .setPositiveButton("Elimina") { _, _ ->
+                    player.stop(); playing = null
+                    Uri.parse(item.url).path?.let { java.io.File(it).delete() }
+                    recordings()
+                }.setNegativeButton("Annulla", null).show()
+            return
+        }
+        AlertDialog.Builder(this).setTitle(item.name)
+            .setItems(arrayOf("Preferiti: aggiungi o togli", "Registra")) { _, i ->
+                when {
+                    i == 0 -> toggleFavorite(item)
+                    item.url.isEmpty() -> say("Apri prima la serie")
+                    else -> record(item)
+                }
+            }.show()
+    }
+
+    private fun record(item: Item) {
+        val path = item.url.substringBefore('?').lowercase()
+        if (listOf(".mp4", ".mkv", ".avi").any { path.endsWith(it) }) { say("Si registrano solo i canali in diretta"); return }
+        if (Recorder.active) { say("C'è già una registrazione in corso"); return }
+        // Per i canali Xtream si registra il flusso .ts.
+        val url = if (source == "x" && item.url.startsWith("$host/live/")) item.url.removeSuffix(".m3u8") + ".ts" else item.url
+        val minutes = listOf(30, 60, 120, 180)
+        AlertDialog.Builder(this).setItems(minutes.map { "$it minuti" }.toTypedArray()) { _, i ->
+            player.stop(); playing = null
+            val intent = Intent(this, Recorder::class.java)
+                .putExtra("url", url).putExtra("name", item.name).putExtra("minutes", minutes[i])
+            if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
+            say("Registrazione avviata")
+        }.show()
+    }
+
+    private fun stopRecording() {
+        if (Recorder.active) { Recorder.stop = true; say("Chiusura della registrazione...") }
+        else say("Nessuna registrazione in corso")
+    }
+
+    private fun recordings() {
+        current = -1
+        val files = getExternalFilesDir(android.os.Environment.DIRECTORY_MOVIES)?.listFiles().orEmpty()
+        show("Registrazioni", files.sortedByDescending { it.lastModified() }
+            .map { Item(it.nameWithoutExtension, "Registrazioni", Uri.fromFile(it).toString()) })
     }
 
     private fun categories() {
