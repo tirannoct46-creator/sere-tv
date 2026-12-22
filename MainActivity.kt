@@ -1,0 +1,408 @@
+package it.lettore
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
+import android.net.Uri
+import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.*
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlin.concurrent.thread
+
+data class Item(val name: String, val group: String, val url: String, val series: String = "")
+
+private val RED = Color.rgb(204, 0, 0)
+private val KINDS = listOf("live", "vod", "series")
+private val TITLES = listOf("TV", "Film", "Serie")
+
+class MainActivity : Activity() {
+    private lateinit var player: ExoPlayer
+    private lateinit var video: PlayerView
+    private lateinit var home: ScrollView
+    private lateinit var browse: LinearLayout
+    private lateinit var panel: LinearLayout
+    private lateinit var title: TextView
+    private lateinit var search: EditText
+    private lateinit var list: ListView
+    private lateinit var adapter: ArrayAdapter<String>
+    private var all = listOf<Item>()
+    private var shown = listOf<Item>()
+    private var parent: List<Item>? = null
+    private var playlist = listOf<Item>()
+    private val cache = mutableMapOf<String, List<Item>>()
+    private var group: String? = null
+    private var playing: Item? = null
+    private var full = false
+    private var request = 0
+    private val prefs by lazy { getSharedPreferences("p", MODE_PRIVATE) }
+    private val isTv by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) }
+
+    private fun pref(key: String) = prefs.getString(key, "") ?: ""
+    private fun save(key: String, value: String) = prefs.edit().putString(key, value).apply()
+    private val source get() = pref("source").ifEmpty { if (pref("server").isNotEmpty()) "x" else "" }
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        player = ExoPlayer.Builder(this).build()
+        player.addListener(object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) = say("Impossibile riprodurre il flusso")
+        })
+        video = PlayerView(this).also { it.player = player; it.setBackgroundColor(Color.BLACK) }
+        buildHome()
+        buildBrowse()
+        val root = FrameLayout(this).apply { setBackgroundColor(RED); fitsSystemWindows = true }
+        root.addView(home); root.addView(browse)
+        setContentView(root)
+        showHome()
+        reload()
+        checkUpdate()
+    }
+
+    private fun button(label: String, size: Float, action: () -> Unit) = Button(this).apply {
+        text = label; textSize = size; isAllCaps = false; setTextColor(RED)
+        fun shape(fill: Int, stroke: Int) = GradientDrawable().apply {
+            setColor(fill); cornerRadius = dp(10).toFloat(); setStroke(dp(4), stroke)
+        }
+        background = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), shape(Color.YELLOW, Color.BLACK))
+            addState(intArrayOf(android.R.attr.state_pressed), shape(Color.LTGRAY, Color.BLACK))
+            addState(intArrayOf(), shape(Color.WHITE, Color.WHITE))
+        }
+        setOnClickListener { action() }
+    }
+
+    private fun row(height: Int, vararg views: View) = LinearLayout(this).apply {
+        views.forEach { v ->
+            addView(v, LinearLayout.LayoutParams(0, height, 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) })
+        }
+    }
+
+    private fun buildHome() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+        val logo = ImageView(this).apply { setImageResource(R.drawable.logo); adjustViewBounds = true }
+        box.addView(logo, LinearLayout.LayoutParams(-1, dp(170)))
+        box.addView(row(dp(80), button("TV", 22f) { section(0) }, button("Film", 22f) { section(1) }))
+        box.addView(row(dp(80), button("Serie", 22f) { section(2) }, button("★ Preferiti", 22f) { favorites() }))
+        box.addView(row(dp(52), button("Accesso Xtream", 14f) { login() },
+            button("M3U", 14f) { askM3u() }, button("File", 14f) { pickFile() }))
+        box.addView(TextView(this).apply {
+            text = "Developed by NON SI PUO' FARE"; textSize = 14f
+            setTextColor(Color.WHITE); gravity = Gravity.CENTER; setPadding(0, dp(12), 0, 0)
+        })
+        home = ScrollView(this).apply { isFillViewport = true; addView(box) }
+    }
+
+    private fun buildBrowse() {
+        title = TextView(this).apply { textSize = 22f; setTextColor(Color.WHITE); gravity = Gravity.CENTER }
+        search = EditText(this).apply { hint = "Cerca"; setSingleLine() }
+        search.addTextChangedListener(object : TextWatcher {
+            override fun afterTextChanged(s: Editable?) = render()
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+        })
+        adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, mutableListOf<String>())
+        list = ListView(this)
+        list.adapter = adapter
+        list.selector = ColorDrawable(0x80000000.toInt())
+        list.isDrawSelectorOnTop = true
+        list.setOnItemClickListener { _, _, i, _ -> open(shown[i]) }
+        list.setOnItemLongClickListener { _, _, i, _ -> toggleFavorite(shown[i]); true }
+        panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(title)
+            addView(row(dp(46), button("Home", 13f) { showHome() }, button("Categorie", 13f) { categories() },
+                button("Intero", 13f) { if (playing != null) setFull(true) }))
+            addView(search)
+            addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
+        browse = LinearLayout(this)
+        arrange()
+    }
+
+    private fun arrange() {
+        val wide = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        browse.removeAllViews()
+        browse.orientation = if (wide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        fun size(weight: Float) =
+            if (wide) LinearLayout.LayoutParams(0, -1, weight) else LinearLayout.LayoutParams(-1, 0, weight)
+        if (wide) { browse.addView(panel, size(2f)); browse.addView(video, size(3f)) }
+        else { browse.addView(video, size(2f)); browse.addView(panel, size(3f)) }
+    }
+
+    private fun setFull(value: Boolean) {
+        full = value
+        panel.visibility = if (value) View.GONE else View.VISIBLE
+        if (value) video.requestFocus() else list.requestFocus()
+    }
+
+    override fun onConfigurationChanged(c: Configuration) {
+        super.onConfigurationChanged(c)
+        arrange()
+        if (!isTv) setFull(c.orientation == Configuration.ORIENTATION_LANDSCAPE && playing != null)
+    }
+
+    private fun showHome() {
+        request++
+        player.stop(); playing = null; setFull(false)
+        browse.visibility = View.GONE; home.visibility = View.VISIBLE
+    }
+
+    override fun onBackPressed() {
+        val up = parent
+        when {
+            full -> setFull(false)
+            up != null -> show(title.tag as String, up)
+            browse.visibility == View.VISIBLE -> showHome()
+            else -> super.onBackPressed()
+        }
+    }
+
+    // A schermo intero: su e giù cambiano canale, OK mette in pausa.
+    override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        if (full && e.action == KeyEvent.ACTION_DOWN) when (e.keyCode) {
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP -> { zap(-1); return true }
+            KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN -> { zap(1); return true }
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                if (e.repeatCount == 0) { if (player.isPlaying) player.pause() else player.play() }
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(e)
+    }
+
+    private fun zap(step: Int) {
+        val i = shown.indexOf(playing)
+        if (i < 0) return
+        val next = shown[(i + step + shown.size) % shown.size]
+        if (next.series.isEmpty()) { play(next); say(next.name) }
+    }
+
+    override fun onStop() { super.onStop(); player.pause() }
+    override fun onDestroy() { player.release(); super.onDestroy() }
+    private fun say(t: String) = Toast.makeText(this, t, Toast.LENGTH_SHORT).show()
+
+    // All'avvio ricarica la lista salvata.
+    private fun reload() {
+        when (source) {
+            "x" -> fetch("live") {}
+            "m3u" -> load({ parse(get(pref("url"))) }) { playlist = it; say("Lista aggiornata") }
+            "file" -> load({ readFile(Uri.parse(pref("file"))) }) { playlist = it; say("Lista aggiornata") }
+        }
+    }
+
+    private fun section(i: Int) {
+        if (source.isEmpty()) { say("Prima inserisci l'accesso o una lista"); return }
+        if (source == "x") { fetch(KINDS[i]) { show(TITLES[i], it) }; return }
+        val items = playlist.filter {
+            val u = it.url.lowercase()
+            val kind = when {
+                "/series/" in u -> 2
+                "/movie/" in u || u.endsWith(".mp4") || u.endsWith(".mkv") || u.endsWith(".avi") -> 1
+                else -> 0
+            }
+            kind == i
+        }
+        if (playlist.isEmpty()) reload() else show(TITLES[i], items)
+    }
+
+    private fun ask(heading: String, fields: List<String>, done: (List<String>) -> Unit) {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val inputs = fields.map { f -> EditText(this).apply {
+            hint = f; setSingleLine(); setText(pref(f))
+            if (f == "password") inputType = 129
+            box.addView(this)
+        } }
+        AlertDialog.Builder(this).setTitle(heading).setView(box).setPositiveButton("Salva") { _, _ ->
+            val values = inputs.map { it.text.toString().trim() }
+            fields.zip(values).forEach { save(it.first, it.second) }
+            done(values)
+        }.show()
+    }
+
+    private fun login() = ask("Xtream Codes", listOf("server", "utente", "password")) {
+        save("source", "x"); cache.clear(); reload(); say("Accesso salvato")
+    }
+    private fun askM3u() = ask("Playlist M3U", listOf("url")) {
+        save("source", "m3u"); playlist = listOf(); reload()
+    }
+    private fun pickFile() {
+        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 1)
+    }
+
+    override fun onActivityResult(code: Int, result: Int, data: Intent?) {
+        val uri = data?.data ?: return
+        runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        save("file", uri.toString()); save("source", "file"); playlist = listOf(); reload()
+    }
+
+    private fun <T> load(work: () -> T, done: (T) -> Unit) {
+        val n = ++request
+        say("Caricamento...")
+        thread {
+            val result = runCatching(work)
+            runOnUiThread {
+                if (n == request && !isDestroyed)
+                    result.mapCatching(done).onFailure { say("Caricamento non riuscito. Controlla i dati.") }
+            }
+        }
+    }
+
+    private fun get(url: String): String {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = 15000; c.readTimeout = 60000
+        return c.inputStream.bufferedReader().use { it.readText() }
+    }
+
+    private fun readFile(uri: Uri) =
+        parse(contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() })
+
+    private fun parse(text: String): List<Item> {
+        val out = mutableListOf<Item>()
+        var info: String? = null
+        for (line in text.lineSequence().map { it.trim() }) {
+            if (line.startsWith("#EXTINF")) info = line
+            else if (info != null && line.isNotEmpty() && !line.startsWith("#")) {
+                val name = info.replace(Regex("\"[^\"]*\""), "").substringAfter(',', "Senza nome")
+                val g = Regex("group-title=\"([^\"]*)\"").find(info)?.groupValues?.get(1) ?: "Altro"
+                out.add(Item(name, g, line)); info = null
+            }
+        }
+        return out
+    }
+
+    private val host get() = pref("server").trimEnd('/')
+    private fun api(action: String) = "$host/player_api.php?username=${Uri.encode(pref("utente"))}" +
+        "&password=${Uri.encode(pref("password"))}&action=$action"
+    private fun stream(kind: String, id: String, ext: String) =
+        "$host/$kind/${Uri.encode(pref("utente"))}/${Uri.encode(pref("password"))}/$id.$ext"
+    private fun JSONArray.objects() = (0 until length()).map { getJSONObject(it) }
+
+    private fun fetch(kind: String, done: (List<Item>) -> Unit) {
+        val saved = cache[kind]
+        if (saved != null) { done(saved); return }
+        load({
+            val names = JSONArray(get(api("get_${kind}_categories"))).objects()
+                .associate { it.getString("category_id") to it.getString("category_name") }
+            val action = if (kind == "series") "get_series" else "get_${kind}_streams"
+            JSONArray(get(api(action))).objects().map {
+                val g = names[it.optString("category_id")] ?: "Altro"
+                val id = it.optString(if (kind == "series") "series_id" else "stream_id")
+                val url = when (kind) {
+                    "live" -> stream("live", id, "m3u8")
+                    "vod" -> stream("movie", id, it.optString("container_extension", "mp4"))
+                    else -> ""
+                }
+                Item(it.optString("name"), g, url, if (kind == "series") id else "")
+            }
+        }) { cache[kind] = it; done(it) }
+    }
+
+    private fun play(item: Item) {
+        playing = item
+        player.setMediaItem(MediaItem.fromUri(item.url)); player.prepare(); player.play()
+    }
+
+    private fun open(item: Item) {
+        if (item.series.isEmpty()) {
+            if (item == playing) setFull(true) else play(item)
+            return
+        }
+        val back = all
+        val heading = title.text.toString()
+        load({
+            val seasons = JSONObject(get(api("get_series_info") + "&series_id=${item.series}")).getJSONObject("episodes")
+            seasons.keys().asSequence().toList().flatMap { s ->
+                seasons.getJSONArray(s).objects().map {
+                    Item(it.optString("title"), "Stagione $s",
+                        stream("series", it.getString("id"), it.optString("container_extension", "mp4")))
+                }
+            }
+        }) { show(item.name, it); parent = back; title.tag = heading }
+    }
+
+    private fun show(heading: String, items: List<Item>) {
+        title.text = heading; all = items; parent = null; group = null
+        home.visibility = View.GONE; browse.visibility = View.VISIBLE
+        search.setText(""); render(); list.requestFocus()
+    }
+
+    private fun favoriteItems(): List<Item> {
+        val a = JSONArray(pref("fav").ifEmpty { "[]" })
+        return a.objects().map {
+            Item(it.getString("n"), it.getString("g"), it.getString("u"), it.optString("s"))
+        }
+    }
+    private fun favorites() = show("Preferiti", favoriteItems())
+
+    private fun toggleFavorite(item: Item) {
+        val items = favoriteItems().toMutableList()
+        val removed = items.removeAll { it.url == item.url && it.series == item.series }
+        if (!removed) items.add(item)
+        save("fav", JSONArray(items.map {
+            JSONObject().put("n", it.name).put("g", it.group).put("u", it.url).put("s", it.series)
+        }).toString())
+        say(if (removed) "Rimosso dai preferiti" else "Aggiunto ai preferiti")
+        if (title.text.toString() == "Preferiti") all = items
+        render()
+    }
+
+    private fun categories() {
+        val groups = arrayOf("Tutte") + all.map { it.group }.distinct().sorted()
+        AlertDialog.Builder(this).setItems(groups) { _, i ->
+            group = if (i == 0) null else groups[i]; render()
+        }.show()
+    }
+
+    private fun render() {
+        val q = search.text.toString()
+        shown = all.filter { (group == null || it.group == group) && it.name.contains(q, true) }
+        val fav = favoriteItems().map { it.url + it.series }.toSet()
+        val position = list.firstVisiblePosition
+        adapter.clear()
+        adapter.addAll(shown.map { if (it.url + it.series in fav) "★ ${it.name}" else it.name })
+        list.setSelection(position)
+    }
+
+    private fun checkUpdate() {
+        if (BuildConfig.REPO.isEmpty()) return
+        thread {
+            runCatching {
+                val r = JSONObject(get("https://api.github.com/repos/${BuildConfig.REPO}/releases/latest"))
+                val tag = r.getString("tag_name")
+                if (tag == "v${BuildConfig.VERSION_NAME}") return@thread
+                val apk = r.getJSONArray("assets").getJSONObject(0).getString("browser_download_url")
+                runOnUiThread {
+                    if (!isFinishing) AlertDialog.Builder(this).setTitle("È disponibile la versione $tag")
+                        .setPositiveButton("Scarica") { _, _ -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(apk))) }
+                        .setNegativeButton("Più tardi", null).show()
+                }
+            }
+        }
+    }
+}
