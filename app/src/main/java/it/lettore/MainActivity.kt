@@ -29,7 +29,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.concurrent.thread
 
-data class Item(val name: String, val group: String, val url: String, val series: String = "")
+data class Item(val name: String, val group: String, val url: String, val series: String = "", val icon: String = "")
 
 private val RED = Color.rgb(204, 0, 0)
 private val KINDS = listOf("live", "vod", "series")
@@ -47,8 +47,8 @@ class MainActivity : Activity() {
     private lateinit var panel: LinearLayout
     private lateinit var title: TextView
     private lateinit var search: EditText
-    private lateinit var list: ListView
-    private lateinit var adapter: ArrayAdapter<String>
+    private lateinit var list: GridView
+    private val adapter = ItemAdapter()
     private var all = listOf<Item>()
     private var shown = listOf<Item>()
     private var parent: List<Item>? = null
@@ -118,6 +118,10 @@ class MainActivity : Activity() {
         }
     }
 
+    private val tileBars = mutableListOf<ProgressBar>()
+    private val tileButtons = mutableListOf<Button>()
+    private var refreshing = -1
+
     private fun buildHome() {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
@@ -125,7 +129,7 @@ class MainActivity : Activity() {
         }
         val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         val logo = ImageView(this).apply { setImageResource(R.drawable.logo); adjustViewBounds = true }
-        top.addView(logo, LinearLayout.LayoutParams(dp(90), dp(64)))
+        top.addView(logo, LinearLayout.LayoutParams(dp(90), dp(60)))
         top.addView(TextView(this).apply {
             text = "  HYPER TV"; textSize = 24f; setTextColor(Color.WHITE)
             setTypeface(null, android.graphics.Typeface.BOLD_ITALIC)
@@ -134,22 +138,55 @@ class MainActivity : Activity() {
             format24Hour = "HH:mm  dd/MM/yyyy"; format12Hour = "HH:mm  dd/MM/yyyy"
             textSize = 14f; setTextColor(Color.WHITE)
         })
-        top.addView(button("⟳", 24f) { refreshAll() }.apply { contentDescription = "Aggiorna liste" },
-            LinearLayout.LayoutParams(dp(56), dp(48)).apply { leftMargin = dp(12) })
+        top.addView(button("", 1f) { playlists() }.apply {
+            contentDescription = "Playlist"; foreground = SwitchUsers(); foregroundGravity = Gravity.FILL
+        }, LinearLayout.LayoutParams(dp(56), dp(48)).apply { leftMargin = dp(12) })
         box.addView(top)
-        box.addView(row(dp(140),
-            button("📺\nLIVE TV", 26f, 0xFFFF3B30.toInt(), 0xFF7A0000.toInt()) { section(0) },
-            button("🎬\nFILM", 26f, 0xFF3A3A44.toInt(), 0xFF101014.toInt()) { section(1) },
-            button("🎞\nSERIE", 26f, 0xFFB00000.toInt(), 0xFF2A0000.toInt()) { section(2) }))
-        box.addView(row(dp(44), button("★ Preferiti", 14f) { favorites() },
-            button("⏺ Registrazioni", 14f) { recordings() }, button("⏹ Ferma REC", 14f) { stopRecording() }))
-        box.addView(row(dp(44), button("☰ Playlist", 13f) { playlists() }, button("+ Xtream", 13f) { login() },
-            button("+ M3U", 13f) { askM3u() }, button("+ File", 13f) { pickFile() }))
+        val colors = listOf(0xFFFF3B30 to 0xFF7A0000, 0xFF3A3A44 to 0xFF101014, 0xFFB00000 to 0xFF2A0000)
+        val tiles = LinearLayout(this)
+        listOf("📺\nLIVE TV", "🎬\nFILM", "🎞\nSERIE").forEachIndexed { i, label ->
+            val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            column.addView(button(label, 26f, colors[i].first.toInt(), colors[i].second.toInt()) { section(i) },
+                LinearLayout.LayoutParams(-1, dp(150)))
+            val refresh = button("⟳  Aggiorna", 12f) { refreshSection(i) }
+            column.addView(refresh, LinearLayout.LayoutParams(-1, dp(36)))
+            val small = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                visibility = View.INVISIBLE
+                progressTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+                indeterminateTintList = progressTintList
+            }
+            column.addView(small, LinearLayout.LayoutParams(-1, dp(8)))
+            tileButtons.add(refresh); tileBars.add(small)
+            tiles.addView(column, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(6), dp(6), dp(6), 0) })
+        }
+        box.addView(tiles)
+        box.addView(row(dp(40), button("★ Preferiti", 13f) { favorites() },
+            button("⏺ Registrazioni", 13f) { recordings() }, button("⏹ Ferma REC", 13f) { stopRecording() }))
         box.addView(TextView(this).apply {
-            text = "Developed by NON SI PUO' FARE"; textSize = 12f
+            text = "Developed by NON SI PUO' FARE"; textSize = 11f
             setTextColor(Color.WHITE); gravity = Gravity.CENTER
         })
         home = ScrollView(this).apply { isFillViewport = true; addView(box) }
+    }
+
+    private fun endRefresh() {
+        refreshing = -1
+        tileBars.forEach { it.visibility = View.INVISIBLE }
+    }
+
+    private fun refreshSection(i: Int) {
+        if (source.isEmpty()) { playlists(); return }
+        val done = {
+            tileButtons[i].text = "⟳  Aggiornato " + java.text.SimpleDateFormat("HH:mm").format(java.util.Date())
+        }
+        when (source) {
+            "x" -> load({ download(KINDS[i]) }) { cache[KINDS[i]] = it; done() }
+            "m3u" -> load({ parse(get(pref("url"))) }) { playlist = it; done() }
+            else -> load({ readFile(Uri.parse(pref("file"))) }) { playlist = it; done() }
+        }
+        loading.visibility = View.GONE
+        refreshing = i
+        tileBars[i].isIndeterminate = true; tileBars[i].visibility = View.VISIBLE
     }
 
     private lateinit var loading: LinearLayout
@@ -171,6 +208,10 @@ class MainActivity : Activity() {
 
     // Percentuale se il server dichiara la dimensione, altrimenti i MB scaricati.
     private fun progress(done: Long, total: Long) = runOnUiThread {
+        if (refreshing >= 0) {
+            tileBars[refreshing].isIndeterminate = total <= 0
+            if (total > 0) tileBars[refreshing].progress = (done * 100 / total).toInt()
+        }
         bar.isIndeterminate = total <= 0
         if (total > 0) bar.progress = (done * 100 / total).toInt()
         val mb = String.format("%.1f MB", done / 1048576.0)
@@ -185,8 +226,7 @@ class MainActivity : Activity() {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
         })
-        adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, mutableListOf<String>())
-        list = ListView(this)
+        list = GridView(this)
         list.adapter = adapter
         list.selector = ColorDrawable(0x80000000.toInt())
         list.isDrawSelectorOnTop = true
@@ -221,6 +261,74 @@ class MainActivity : Activity() {
 
     private val formats = listOf("Originale", "16:9", "4:3", "21:9", "Esteso (riempi)", "Zoom (taglia i bordi)")
 
+    private var favKeys = setOf<String>()
+    private val poster get() = (current == 1 || current == 2) && parent == null
+    private val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+    private val images = object : android.util.LruCache<String, android.graphics.Bitmap>(24 * 1024) {
+        override fun sizeOf(key: String, value: android.graphics.Bitmap) = value.byteCount / 1024
+    }
+
+    // TV: canali con logo e anteprima. Film e Serie: griglia di locandine.
+    private fun applyMode() {
+        stage.visibility = if (poster && !full) View.GONE else View.VISIBLE
+        list.numColumns = if (poster) 5 else 1
+        (panel.layoutParams as LinearLayout.LayoutParams).weight = if (poster) 5f else 2f
+        panel.requestLayout()
+        list.adapter = adapter
+    }
+
+    private fun picture(view: ImageView, url: String) {
+        view.tag = url
+        view.setImageBitmap(images.get(url))
+        if (!url.startsWith("http") || images.get(url) != null) return
+        pool.execute {
+            if (view.tag != url) return@execute
+            runCatching {
+                val c = URL(url).openConnection()
+                c.connectTimeout = 8000; c.readTimeout = 8000
+                val bytes = c.getInputStream().use { it.readBytes() }
+                val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+                o.inSampleSize = maxOf(1, o.outWidth / 240)
+                o.inJustDecodeBounds = false
+                val bitmap = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)!!
+                images.put(url, bitmap)
+                view.post { if (view.tag == url) view.setImageBitmap(bitmap) }
+            }
+        }
+    }
+
+    private inner class ItemAdapter : BaseAdapter() {
+        override fun getCount() = shown.size
+        override fun getItem(i: Int) = shown[i]
+        override fun getItemId(i: Int) = i.toLong()
+        override fun getView(i: Int, old: View?, parentView: android.view.ViewGroup): View {
+            val tall = poster
+            val cell = old as? LinearLayout ?: LinearLayout(this@MainActivity).apply {
+                orientation = if (tall) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+                val image = ImageView(context).apply {
+                    setBackgroundColor(0x33FFFFFF)
+                    scaleType = if (tall) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
+                }
+                addView(image, if (tall) LinearLayout.LayoutParams(-1, dp(130))
+                    else LinearLayout.LayoutParams(dp(48), dp(34)))
+                val label = TextView(context).apply {
+                    setTextColor(Color.WHITE); textSize = if (tall) 11f else 13f
+                    setLines(2); ellipsize = android.text.TextUtils.TruncateAt.END
+                    setPadding(dp(6), dp(2), dp(2), 0)
+                }
+                addView(label, LinearLayout.LayoutParams(-1, -2))
+            }
+            val item = shown[i]
+            picture(cell.getChildAt(0) as ImageView, item.icon)
+            val star = if (item.url + item.series in favKeys) "★ " else ""
+            (cell.getChildAt(1) as TextView).text = if (tall) star + item.name else "${i + 1}  $star${item.name}"
+            return cell
+        }
+    }
+
     private fun chooseFormat() {
         AlertDialog.Builder(this).setTitle("Formato video")
             .setSingleChoiceItems(formats.toTypedArray(), prefs.getInt("format", 0)) { dialog, i ->
@@ -248,13 +356,15 @@ class MainActivity : Activity() {
     private fun setFull(value: Boolean) {
         full = value
         formatButton.visibility = if (value) View.VISIBLE else View.GONE
+        if (poster && !value) { player.stop(); playing = null }
+        stage.visibility = if (poster && !value) View.GONE else View.VISIBLE
         val visibility = if (value) View.GONE else View.VISIBLE
         panel.visibility = visibility; catList.visibility = visibility; toolbar.visibility = visibility
         if (value) video.requestFocus() else list.requestFocus()
     }
 
     private fun showHome() {
-        request++; loading.visibility = View.GONE
+        request++; loading.visibility = View.GONE; endRefresh()
         player.stop(); playing = null; setFull(false)
         browse.visibility = View.GONE; home.visibility = View.VISIBLE
     }
@@ -304,7 +414,7 @@ class MainActivity : Activity() {
 
     private fun section(i: Int) {
         current = i
-        if (source.isEmpty()) { say("Prima inserisci l'accesso o una lista"); return }
+        if (source.isEmpty()) { playlists(); return }
         if (source == "x") { fetch(KINDS[i]) { show(TITLES[i], it) }; return }
         val items = playlist.filter {
             val u = it.url.lowercase()
@@ -350,7 +460,7 @@ class MainActivity : Activity() {
     }
 
     private fun forget() {
-        request++; loading.visibility = View.GONE
+        request++; loading.visibility = View.GONE; endRefresh()
         cache.clear(); playlist = listOf(); player.stop(); playing = null
     }
 
@@ -363,23 +473,32 @@ class MainActivity : Activity() {
 
     private fun playlists() {
         val items = lists()
-        if (items.isEmpty()) { say("Aggiungi una playlist con i pulsanti +"); return }
         val names = items.map {
             val n = it.optString("nome")
-            if (n == pref("nome")) "● $n" else n
+            if (n == pref("nome")) "●  $n" else "○  $n"
         }
-        AlertDialog.Builder(this).setTitle("Cambia playlist")
-            .setItems(names.toTypedArray()) { _, i -> activate(items[i]) }
-            .setNeutralButton("Elimina...") { _, _ ->
-                AlertDialog.Builder(this).setTitle("Quale eliminare?")
-                    .setItems(names.toTypedArray()) { _, i ->
-                        val rest = items.filterIndexed { n, _ -> n != i }
-                        writeLists(rest)
-                        if (items[i].optString("nome") == pref("nome")) {
-                            if (rest.isNotEmpty()) activate(rest[0])
-                            else { forget(); keys.forEach { save(it, "") } }
-                        }
-                    }.show()
+        val dialog = AlertDialog.Builder(this).setTitle("Le tue playlist")
+            .setItems((names + "＋  Aggiungi playlist").toTypedArray()) { _, i ->
+                if (i < items.size) activate(items[i]) else addPlaylist()
+            }
+        if (items.isNotEmpty()) dialog.setNeutralButton("Elimina...") { _, _ ->
+            AlertDialog.Builder(this).setTitle("Quale eliminare?")
+                .setItems(names.toTypedArray()) { _, i ->
+                    val rest = items.filterIndexed { n, _ -> n != i }
+                    writeLists(rest)
+                    if (items[i].optString("nome") == pref("nome")) {
+                        if (rest.isNotEmpty()) activate(rest[0])
+                        else { forget(); keys.forEach { save(it, "") } }
+                    }
+                }.show()
+        }
+        dialog.show()
+    }
+
+    private fun addPlaylist() {
+        AlertDialog.Builder(this).setTitle("Aggiungi playlist")
+            .setItems(arrayOf("Xtream Codes", "Indirizzo M3U", "File M3U")) { _, i ->
+                when (i) { 0 -> login(); 1 -> askM3u(); else -> pickFile() }
             }.show()
     }
 
@@ -405,12 +524,13 @@ class MainActivity : Activity() {
 
     private fun <T> load(work: () -> T, done: (T) -> Unit) {
         val n = ++request
+        endRefresh()
         loadingText.text = "Connessione..."; bar.isIndeterminate = true
         loading.visibility = View.VISIBLE
         thread {
             val result = runCatching(work)
             runOnUiThread {
-                if (n == request && !isDestroyed) loading.visibility = View.GONE
+                if (n == request && !isDestroyed) { loading.visibility = View.GONE; endRefresh() }
                 if (n == request && !isDestroyed)
                     result.mapCatching(done).onFailure { say("Caricamento non riuscito. Controlla i dati.") }
             }
@@ -449,7 +569,8 @@ class MainActivity : Activity() {
             else if (info != null && line.isNotEmpty() && !line.startsWith("#")) {
                 val name = info.replace(Regex("\"[^\"]*\""), "").substringAfter(',', "Senza nome")
                 val g = Regex("group-title=\"([^\"]*)\"").find(info)?.groupValues?.get(1) ?: "Altro"
-                out.add(Item(name, g, line)); info = null
+                val logo = Regex("tvg-logo=\"([^\"]*)\"").find(info)?.groupValues?.get(1) ?: ""
+                out.add(Item(name, g, line, icon = logo)); info = null
             }
         }
         return out
@@ -474,7 +595,8 @@ class MainActivity : Activity() {
                 "vod" -> stream("movie", id, it.optString("container_extension", "mp4"))
                 else -> ""
             }
-            Item(it.optString("name"), g, url, if (kind == "series") id else "")
+            Item(it.optString("name"), g, url, if (kind == "series") id else "",
+                it.optString(if (kind == "series") "cover" else "stream_icon"))
         }
     }
 
@@ -482,14 +604,6 @@ class MainActivity : Activity() {
         val saved = cache[kind]
         if (saved != null) { done(saved); return }
         load({ download(kind) }) { cache[kind] = it; done(it) }
-    }
-
-    private fun refreshAll() {
-        when (source) {
-            "" -> say("Prima aggiungi una playlist")
-            "x" -> load({ KINDS.associateWith { download(it) } }) { cache.clear(); cache.putAll(it); say("Liste aggiornate") }
-            else -> reload()
-        }
     }
 
     private val adult = Regex("adult|xxx|porn|erotic|18\\s*\\+|\\+\\s*18", RegexOption.IGNORE_CASE)
@@ -502,7 +616,8 @@ class MainActivity : Activity() {
 
     private fun open(item: Item) {
         if (item.series.isEmpty()) {
-            if (item == playing) setFull(true) else play(item)
+            if (poster) { play(item); setFull(true) }
+            else if (item == playing) setFull(true) else play(item)
             return
         }
         val back = all
@@ -515,19 +630,19 @@ class MainActivity : Activity() {
                         stream("series", it.getString("id"), it.optString("container_extension", "mp4")))
                 }
             }
-        }) { show(item.name, it); parent = back; title.tag = heading }
+        }) { show(item.name, it); parent = back; title.tag = heading; applyMode() }
     }
 
     private fun show(heading: String, items: List<Item>) {
         title.text = heading; all = items; parent = null; group = null
         home.visibility = View.GONE; browse.visibility = View.VISIBLE
-        search.setText(""); showCategories(); render(); list.requestFocus()
+        search.setText(""); showCategories(); render(); applyMode(); list.requestFocus()
     }
 
     private fun favoriteItems(): List<Item> {
         val a = JSONArray(pref("fav").ifEmpty { "[]" })
         return a.objects().map {
-            Item(it.getString("n"), it.getString("g"), it.getString("u"), it.optString("s"))
+            Item(it.getString("n"), it.getString("g"), it.getString("u"), it.optString("s"), it.optString("i"))
         }
     }
     private fun favorites() { current = -1; show("Preferiti", favoriteItems()) }
@@ -537,7 +652,7 @@ class MainActivity : Activity() {
         val removed = items.removeAll { it.url == item.url && it.series == item.series }
         if (!removed) items.add(item)
         save("fav", JSONArray(items.map {
-            JSONObject().put("n", it.name).put("g", it.group).put("u", it.url).put("s", it.series)
+            JSONObject().put("n", it.name).put("g", it.group).put("u", it.url).put("s", it.series).put("i", it.icon)
         }).toString())
         say(if (removed) "Rimosso dai preferiti" else "Aggiunto ai preferiti")
         if (title.text.toString() == "Preferiti") all = items
@@ -607,8 +722,8 @@ class MainActivity : Activity() {
         shown = all.filter { (group == null || it.group == group) && it.name.contains(q, true) }.sortedBy { isAdult(it.group) }
         val fav = favoriteItems().map { it.url + it.series }.toSet()
         val position = list.firstVisiblePosition
-        adapter.clear()
-        adapter.addAll(shown.map { if (it.url + it.series in fav) "★ ${it.name}" else it.name })
+        favKeys = fav
+        adapter.notifyDataSetChanged()
         list.setSelection(position)
     }
 
@@ -628,6 +743,34 @@ class MainActivity : Activity() {
             }
         }
     }
+}
+
+// Icona "cambia playlist": due persone tra due frecce.
+class SwitchUsers : android.graphics.drawable.Drawable() {
+    private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+    override fun draw(canvas: android.graphics.Canvas) {
+        val u = minOf(bounds.width(), bounds.height()) / 24f
+        canvas.save()
+        canvas.translate(bounds.exactCenterX() - 12 * u, bounds.exactCenterY() - 12 * u)
+        for (x in listOf(8f, 16f)) {
+            canvas.drawCircle(x * u, 9.5f * u, 2.5f * u, paint)
+            canvas.drawArc((x - 3.8f) * u, 12.5f * u, (x + 3.8f) * u, 19f * u, 180f, 180f, true, paint)
+        }
+        fun arrow(from: Float, to: Float, y: Float) {
+            paint.strokeWidth = 1.5f * u
+            canvas.drawLine(from * u, y * u, to * u, y * u, paint)
+            val back = if (to > from) to - 2.5f else to + 2.5f
+            canvas.drawLine(to * u, y * u, back * u, (y - 2f) * u, paint)
+            canvas.drawLine(to * u, y * u, back * u, (y + 2f) * u, paint)
+        }
+        arrow(6f, 18f, 4f)
+        arrow(18f, 6f, 20f)
+        canvas.restore()
+    }
+    override fun setAlpha(alpha: Int) {}
+    override fun setColorFilter(filter: android.graphics.ColorFilter?) {}
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity() = android.graphics.PixelFormat.TRANSLUCENT
 }
 
 // Sfondo rosso con fasce diagonali in stile sportivo.
