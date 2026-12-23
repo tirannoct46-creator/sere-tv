@@ -3,8 +3,8 @@ package it.lettore
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
-import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
@@ -38,6 +38,10 @@ private val TITLES = listOf("TV", "Film", "Serie")
 class MainActivity : Activity() {
     private lateinit var player: ExoPlayer
     private lateinit var video: PlayerView
+    private lateinit var stage: FrameLayout
+    private lateinit var toolbar: LinearLayout
+    private lateinit var catList: ListView
+    private lateinit var formatButton: Button
     private lateinit var home: ScrollView
     private lateinit var browse: LinearLayout
     private lateinit var panel: LinearLayout
@@ -69,7 +73,15 @@ class MainActivity : Activity() {
         player.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) = say("Impossibile riprodurre il flusso")
         })
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         video = PlayerView(this).also { it.player = player; it.setBackgroundColor(Color.BLACK) }
+        stage = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        stage.addView(video)
+        formatButton = button("Formato", 12f) { chooseFormat() }.apply { visibility = View.GONE; alpha = 0.7f }
+        stage.addView(formatButton, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
+        stage.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+            if (r - l != or - ol || b - t != ob - ot) stage.post { applyFormat() }
+        }
         buildHome()
         buildBrowse()
         val root = FrameLayout(this).apply { setBackgroundColor(RED); fitsSystemWindows = true }
@@ -106,13 +118,12 @@ class MainActivity : Activity() {
             setPadding(dp(16), dp(12), dp(16), dp(12))
         }
         val logo = ImageView(this).apply { setImageResource(R.drawable.logo); adjustViewBounds = true }
-        box.addView(logo, LinearLayout.LayoutParams(-1, dp(170)))
-        box.addView(row(dp(80), button("TV", 22f) { section(0) }, button("Film", 22f) { section(1) }))
-        box.addView(row(dp(80), button("Serie", 22f) { section(2) }, button("★ Preferiti", 22f) { favorites() }))
-        box.addView(row(dp(56), button("Playlist", 14f) { playlists() },
-            button("Registrazioni", 14f) { recordings() }, button("Ferma REC", 14f) { stopRecording() }))
-        box.addView(row(dp(52), button("+ Xtream", 14f) { login() },
-            button("+ M3U", 14f) { askM3u() }, button("+ File", 14f) { pickFile() }))
+        box.addView(logo, LinearLayout.LayoutParams(-1, dp(120)))
+        box.addView(row(dp(110), button("TV", 24f) { section(0) }, button("Film", 24f) { section(1) },
+            button("Serie", 24f) { section(2) }, button("★ Preferiti", 18f) { favorites() }))
+        box.addView(row(dp(52), button("Playlist", 12f) { playlists() }, button("+ Xtream", 12f) { login() },
+            button("+ M3U", 12f) { askM3u() }, button("+ File", 12f) { pickFile() },
+            button("Registrazioni", 12f) { recordings() }, button("Ferma REC", 12f) { stopRecording() }))
         box.addView(TextView(this).apply {
             text = "Developed by NON SI PUO' FARE"; textSize = 14f
             setTextColor(Color.WHITE); gravity = Gravity.CENTER; setPadding(0, dp(12), 0, 0)
@@ -135,39 +146,64 @@ class MainActivity : Activity() {
         list.isDrawSelectorOnTop = true
         list.setOnItemClickListener { _, _, i, _ -> open(shown[i]) }
         list.setOnItemLongClickListener { _, _, i, _ -> menu(shown[i]); true }
+        catList = ListView(this)
+        catList.selector = ColorDrawable(0x80000000.toInt())
+        catList.isDrawSelectorOnTop = true
+        catList.setOnItemClickListener { _, _, i, _ ->
+            group = if (i == 0) null else groups[i]; render(); list.setSelection(0)
+        }
         panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(title)
-            addView(row(dp(46), button("Home", 13f) { showHome() }, button("Categorie", 13f) { categories() },
-                button("Intero", 13f) { if (playing != null) setFull(true) }))
-            addView(row(dp(46), button("Aggiorna", 13f) { refresh() }, button("Ferma REC", 13f) { stopRecording() }))
             addView(search)
             addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
         }
-        browse = LinearLayout(this)
-        arrange()
+        title.maxLines = 1
+        toolbar = row(dp(44), title, button("Home", 12f) { showHome() },
+            button("Aggiorna", 12f) { refresh() }, button("Intero", 12f) { if (playing != null) setFull(true) },
+            button("Formato", 12f) { chooseFormat() }, button("Ferma REC", 12f) { stopRecording() })
+        val columns = LinearLayout(this)
+        columns.addView(catList, LinearLayout.LayoutParams(0, -1, 1.3f))
+        columns.addView(panel, LinearLayout.LayoutParams(0, -1, 2f))
+        columns.addView(stage, LinearLayout.LayoutParams(0, -1, 3f))
+        browse = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(toolbar)
+            addView(columns, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
     }
 
-    private fun arrange() {
-        val wide = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        browse.removeAllViews()
-        browse.orientation = if (wide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-        fun size(weight: Float) =
-            if (wide) LinearLayout.LayoutParams(0, -1, weight) else LinearLayout.LayoutParams(-1, 0, weight)
-        if (wide) { browse.addView(panel, size(2f)); browse.addView(video, size(3f)) }
-        else { browse.addView(video, size(2f)); browse.addView(panel, size(3f)) }
+    private val formats = listOf("Originale", "16:9", "4:3", "21:9", "Esteso (riempi)", "Zoom (taglia i bordi)")
+
+    private fun chooseFormat() {
+        AlertDialog.Builder(this).setTitle("Formato video")
+            .setSingleChoiceItems(formats.toTypedArray(), prefs.getInt("format", 0)) { dialog, i ->
+                prefs.edit().putInt("format", i).apply()
+                applyFormat()
+                dialog.dismiss()
+            }.show()
+    }
+
+    // 0 originale, 1-3 proporzioni fisse, 4 riempie il riquadro, 5 ingrandisce.
+    private fun applyFormat() {
+        val format = prefs.getInt("format", 0)
+        var w = -1
+        var h = -1
+        val ratio = listOf(16f / 9f, 4f / 3f, 21f / 9f).getOrNull(format - 1)
+        if (ratio != null && stage.width > 0 && stage.height > 0) {
+            w = stage.width
+            h = (w / ratio).toInt()
+            if (h > stage.height) { h = stage.height; w = (h * ratio).toInt() }
+        }
+        video.resizeMode = when (format) { 0 -> 0; 5 -> 4; else -> 3 }
+        video.layoutParams = FrameLayout.LayoutParams(w, h, Gravity.CENTER)
     }
 
     private fun setFull(value: Boolean) {
         full = value
-        panel.visibility = if (value) View.GONE else View.VISIBLE
+        formatButton.visibility = if (value) View.VISIBLE else View.GONE
+        val visibility = if (value) View.GONE else View.VISIBLE
+        panel.visibility = visibility; catList.visibility = visibility; toolbar.visibility = visibility
         if (value) video.requestFocus() else list.requestFocus()
-    }
-
-    override fun onConfigurationChanged(c: Configuration) {
-        super.onConfigurationChanged(c)
-        arrange()
-        if (!isTv) setFull(c.orientation == Configuration.ORIENTATION_LANDSCAPE && playing != null)
     }
 
     private fun showHome() {
@@ -418,7 +454,7 @@ class MainActivity : Activity() {
     private fun show(heading: String, items: List<Item>) {
         title.text = heading; all = items; parent = null; group = null
         home.visibility = View.GONE; browse.visibility = View.VISIBLE
-        search.setText(""); render(); list.requestFocus()
+        search.setText(""); showCategories(); render(); list.requestFocus()
     }
 
     private fun favoriteItems(): List<Item> {
@@ -489,11 +525,11 @@ class MainActivity : Activity() {
             .map { Item(it.nameWithoutExtension, "Registrazioni", Uri.fromFile(it).toString()) })
     }
 
-    private fun categories() {
-        val groups = arrayOf("Tutte") + all.map { it.group }.distinct().sorted()
-        AlertDialog.Builder(this).setItems(groups) { _, i ->
-            group = if (i == 0) null else groups[i]; render()
-        }.show()
+    private var groups = listOf<String>()
+
+    private fun showCategories() {
+        groups = listOf("Tutte") + all.map { it.group }.distinct().sorted()
+        catList.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, groups)
     }
 
     private fun render() {
