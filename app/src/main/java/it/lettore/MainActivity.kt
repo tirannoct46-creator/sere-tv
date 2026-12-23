@@ -29,7 +29,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.concurrent.thread
 
-data class Item(val name: String, val group: String, val url: String, val series: String = "", val icon: String = "")
+data class Item(val name: String, val group: String, val url: String, val series: String = "", val icon: String = "", val added: Long = 0)
 
 private val RED = Color.rgb(204, 0, 0)
 private val KINDS = listOf("live", "vod", "series")
@@ -41,6 +41,8 @@ class MainActivity : Activity() {
     private lateinit var stage: FrameLayout
     private lateinit var toolbar: LinearLayout
     private lateinit var catList: ListView
+    private lateinit var catSearch: EditText
+    private var heading = ""
     private lateinit var formatButton: Button
     private lateinit var home: ScrollView
     private lateinit var browse: LinearLayout
@@ -119,54 +121,78 @@ class MainActivity : Activity() {
     }
 
     private val tileBars = mutableListOf<ProgressBar>()
-    private val tileButtons = mutableListOf<Button>()
+    private val tileInfo = mutableListOf<TextView>()
     private var refreshing = -1
+
+    private fun tile(i: Int, label: String, from: Long, to: Long, height: Int): LinearLayout {
+        val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        column.addView(button(label, 24f, from.toInt(), to.toInt()) { section(i) },
+            LinearLayout.LayoutParams(-1, dp(height)))
+        val info = TextView(this).apply {
+            textSize = 10f; setTextColor(Color.WHITE); maxLines = 2; setPadding(dp(8), 0, 0, 0)
+        }
+        val foot = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setBackgroundColor(0x99000000.toInt()) }
+        foot.addView(info, LinearLayout.LayoutParams(0, -2, 1f))
+        foot.addView(button("⇄", 18f) { refreshSection(i) }.apply { contentDescription = "Aggiorna" },
+            LinearLayout.LayoutParams(dp(48), dp(36)))
+        column.addView(foot, LinearLayout.LayoutParams(-1, dp(38)))
+        val small = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            visibility = View.INVISIBLE
+            progressTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+            indeterminateTintList = progressTintList
+        }
+        column.addView(small, LinearLayout.LayoutParams(-1, dp(6)))
+        tileInfo.add(info); tileBars.add(small)
+        return column
+    }
 
     private fun buildHome() {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
-            setPadding(dp(16), dp(8), dp(16), dp(8))
+            setPadding(dp(20), dp(8), dp(20), dp(8))
         }
         val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         val logo = ImageView(this).apply { setImageResource(R.drawable.logo); adjustViewBounds = true }
-        top.addView(logo, LinearLayout.LayoutParams(dp(90), dp(60)))
-        top.addView(TextView(this).apply {
-            text = "  HYPER TV"; textSize = 24f; setTextColor(Color.WHITE)
-            setTypeface(null, android.graphics.Typeface.BOLD_ITALIC)
-        }, LinearLayout.LayoutParams(0, -2, 1f))
+        top.addView(logo, LinearLayout.LayoutParams(dp(90), dp(56)))
         top.addView(TextClock(this).apply {
             format24Hour = "HH:mm  dd/MM/yyyy"; format12Hour = "HH:mm  dd/MM/yyyy"
-            textSize = 14f; setTextColor(Color.WHITE)
-        })
+            textSize = 13f; setTextColor(Color.WHITE); setPadding(dp(16), 0, 0, 0)
+        }, LinearLayout.LayoutParams(0, -2, 1f))
         top.addView(button("", 1f) { playlists() }.apply {
             contentDescription = "Playlist"; foreground = SwitchUsers(); foregroundGravity = Gravity.FILL
-        }, LinearLayout.LayoutParams(dp(56), dp(48)).apply { leftMargin = dp(12) })
+        }, LinearLayout.LayoutParams(dp(56), dp(46)))
         box.addView(top)
-        val colors = listOf(0xFFFF3B30 to 0xFF7A0000, 0xFF3A3A44 to 0xFF101014, 0xFFB00000 to 0xFF2A0000)
-        val tiles = LinearLayout(this)
-        listOf("📺\nLIVE TV", "🎬\nFILM", "🎞\nSERIE").forEachIndexed { i, label ->
-            val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            column.addView(button(label, 26f, colors[i].first.toInt(), colors[i].second.toInt()) { section(i) },
-                LinearLayout.LayoutParams(-1, dp(150)))
-            val refresh = button("⟳  Aggiorna", 12f) { refreshSection(i) }
-            column.addView(refresh, LinearLayout.LayoutParams(-1, dp(36)))
-            val small = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-                visibility = View.INVISIBLE
-                progressTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
-                indeterminateTintList = progressTintList
-            }
-            column.addView(small, LinearLayout.LayoutParams(-1, dp(8)))
-            tileButtons.add(refresh); tileBars.add(small)
-            tiles.addView(column, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(6), dp(6), dp(6), 0) })
-        }
-        box.addView(tiles)
-        box.addView(row(dp(40), button("★ Preferiti", 13f) { favorites() },
+        fun space(w: Int, weight: Float) = LinearLayout.LayoutParams(w, -2, weight).apply { setMargins(dp(6), dp(6), dp(6), 0) }
+        val main = LinearLayout(this)
+        main.addView(tile(0, "📺\nDIRETTA TV", 0xFFFF3B30, 0xFF7A0000, 170), space(0, 1.1f))
+        val right = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val pair = LinearLayout(this)
+        pair.addView(tile(1, "▶\nFILM", 0xFFD0021B, 0xFF2B0007, 110), space(0, 1f))
+        pair.addView(tile(2, "🎬\nSERIE", 0xFF4A4A55, 0xFF101014, 110), space(0, 1f))
+        right.addView(pair)
+        right.addView(row(dp(50), button("★ Preferiti", 13f) { favorites() },
             button("⏺ Registrazioni", 13f) { recordings() }, button("⏹ Ferma REC", 13f) { stopRecording() }))
+        main.addView(right, LinearLayout.LayoutParams(0, -2, 2f))
+        box.addView(main)
         box.addView(TextView(this).apply {
             text = "Developed by NON SI PUO' FARE"; textSize = 11f
             setTextColor(Color.WHITE); gravity = Gravity.CENTER
         })
         home = ScrollView(this).apply { isFillViewport = true; addView(box) }
+    }
+
+    private fun updated(i: Int) { save("upd$i${pref("nome")}", System.currentTimeMillis().toString()); updateTimes() }
+
+    private fun updateTimes() = tileInfo.forEachIndexed { i, view ->
+        val last = pref("upd$i${pref("nome")}").toLongOrNull()
+        val minutes = if (last == null) 0L else (System.currentTimeMillis() - last) / 60000
+        view.text = "Ultimo aggiornamento: " + when {
+            last == null -> "mai"
+            minutes < 1 -> "adesso"
+            minutes < 60 -> "$minutes min fa"
+            minutes < 1440 -> "${minutes / 60} ore fa"
+            else -> "${minutes / 1440} giorni fa"
+        }
     }
 
     private fun endRefresh() {
@@ -176,13 +202,10 @@ class MainActivity : Activity() {
 
     private fun refreshSection(i: Int) {
         if (source.isEmpty()) { playlists(); return }
-        val done = {
-            tileButtons[i].text = "⟳  Aggiornato " + java.text.SimpleDateFormat("HH:mm").format(java.util.Date())
-        }
         when (source) {
-            "x" -> load({ download(KINDS[i]) }) { cache[KINDS[i]] = it; done() }
-            "m3u" -> load({ parse(get(pref("url"))) }) { playlist = it; done() }
-            else -> load({ readFile(Uri.parse(pref("file"))) }) { playlist = it; done() }
+            "x" -> load({ download(KINDS[i]) }) { cache[KINDS[i]] = it; updated(i) }
+            "m3u" -> load({ parse(get(pref("url"))) }) { playlist = it; (0..2).forEach(::updated) }
+            else -> load({ readFile(Uri.parse(pref("file"))) }) { playlist = it; (0..2).forEach(::updated) }
         }
         loading.visibility = View.GONE
         refreshing = i
@@ -218,51 +241,80 @@ class MainActivity : Activity() {
         loadingText.text = if (total > 0) "Download lista: ${bar.progress}%  ($mb)" else "Download lista: $mb"
     }
 
-    private fun buildBrowse() {
-        title = TextView(this).apply { textSize = 22f; setTextColor(Color.WHITE); gravity = Gravity.CENTER }
-        search = EditText(this).apply { hint = "Cerca"; setSingleLine() }
-        search.addTextChangedListener(object : TextWatcher {
-            override fun afterTextChanged(s: Editable?) = render()
+    private fun icon(label: String, action: () -> Unit) =
+        button(label, 22f, Color.TRANSPARENT, Color.TRANSPARENT, action)
+
+    private fun field(hintText: String, changed: () -> Unit) = EditText(this).apply {
+        hint = hintText; setSingleLine(); textSize = 14f
+        setTextColor(Color.WHITE); setHintTextColor(Color.LTGRAY)
+        imeOptions = android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
+        addTextChangedListener(object : TextWatcher {
+            override fun afterTextChanged(s: Editable?) = changed()
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
         })
-        list = GridView(this)
-        list.adapter = adapter
-        list.selector = ColorDrawable(0x80000000.toInt())
-        list.isDrawSelectorOnTop = true
-        list.setOnItemClickListener { _, _, i, _ -> open(shown[i]) }
-        list.setOnItemLongClickListener { _, _, i, _ -> menu(shown[i]); true }
+    }
+
+    private fun buildBrowse() {
         catList = ListView(this)
-        catList.selector = ColorDrawable(0x80000000.toInt())
+        catList.selector = ColorDrawable(0x66FF0000)
         catList.isDrawSelectorOnTop = true
         catList.setOnItemClickListener { _, _, i, _ ->
-            group = if (i == 0) null else groups[i]; render(); list.setSelection(0)
+            group = groups[i].first; title.text = groups[i].second
+            catList.invalidateViews(); render(); list.setSelection(0)
         }
+        catSearch = field("🔍 Cerca nelle categorie") { fillCategories() }
+        toolbar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setBackgroundColor(0xEE000000.toInt())
+        }
+        val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        head.addView(icon("←") { onBackPressed() }, LinearLayout.LayoutParams(dp(52), dp(48)))
+        head.addView(ImageView(this).apply { setImageResource(R.drawable.logo) },
+            LinearLayout.LayoutParams(0, dp(46), 1f))
+        head.addView(icon("✕") { showHome() }, LinearLayout.LayoutParams(dp(52), dp(48)))
+        toolbar.addView(head)
+        toolbar.addView(catSearch)
+        toolbar.addView(catList, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        title = TextView(this).apply {
+            textSize = 17f; setTextColor(Color.WHITE); gravity = Gravity.CENTER; maxLines = 2
+            setTypeface(null, android.graphics.Typeface.BOLD)
+        }
+        search = field("Cerca") { render() }.apply { visibility = View.GONE }
+        list = GridView(this)
+        list.selector = ColorDrawable(0x66FFFFFF)
+        list.isDrawSelectorOnTop = true
+        list.horizontalSpacing = dp(8); list.verticalSpacing = dp(8)
+        list.setOnItemClickListener { _, _, i, _ -> open(shown[i]) }
+        list.setOnItemLongClickListener { _, _, i, _ -> menu(shown[i]); true }
+        val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        bar.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
+        bar.addView(icon("🔍") {
+            search.visibility = if (search.visibility == View.GONE) View.VISIBLE else View.GONE
+            if (search.visibility == View.GONE) search.setText("") else search.requestFocus()
+        }, LinearLayout.LayoutParams(dp(52), dp(48)))
+        bar.addView(icon("⋮") {
+            AlertDialog.Builder(this).setItems(arrayOf("Formato video", "Ferma registrazione")) { _, i ->
+                if (i == 0) chooseFormat() else stopRecording()
+            }.show()
+        }, LinearLayout.LayoutParams(dp(44), dp(48)))
         panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(search)
+            setBackgroundColor(0xB0000000.toInt()); setPadding(dp(8), 0, dp(8), 0)
+            addView(bar); addView(search)
             addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
         }
-        title.maxLines = 1
-        toolbar = row(dp(44), title, button("Home", 12f) { showHome() },
-            button("Intero", 12f) { if (playing != null) setFull(true) },
-            button("Formato", 12f) { chooseFormat() }, button("Ferma REC", 12f) { stopRecording() })
-        listOf<View>(catList, panel, toolbar).forEach { it.setBackgroundColor(0x99000000.toInt()) }
-        val columns = LinearLayout(this)
-        columns.addView(catList, LinearLayout.LayoutParams(0, -1, 1.3f))
-        columns.addView(panel, LinearLayout.LayoutParams(0, -1, 2f))
-        columns.addView(stage, LinearLayout.LayoutParams(0, -1, 3f))
         browse = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(toolbar)
-            addView(columns, LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(toolbar, LinearLayout.LayoutParams(0, -1, 1f))
+            addView(panel, LinearLayout.LayoutParams(0, -1, 2f))
+            addView(stage, LinearLayout.LayoutParams(0, -1, 3f))
         }
     }
 
     private val formats = listOf("Originale", "16:9", "4:3", "21:9", "Esteso (riempi)", "Zoom (taglia i bordi)")
 
     private var favKeys = setOf<String>()
-    private val poster get() = (current == 1 || current == 2) && parent == null
+    private val poster get() = parent == null
     private val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
     private val images = object : android.util.LruCache<String, android.graphics.Bitmap>(24 * 1024) {
         override fun sizeOf(key: String, value: android.graphics.Bitmap) = value.byteCount / 1024
@@ -270,10 +322,8 @@ class MainActivity : Activity() {
 
     // TV: canali con logo e anteprima. Film e Serie: griglia di locandine.
     private fun applyMode() {
-        stage.visibility = if (poster && !full) View.GONE else View.VISIBLE
+        stage.visibility = if (full) View.VISIBLE else View.GONE
         list.numColumns = if (poster) 5 else 1
-        (panel.layoutParams as LinearLayout.LayoutParams).weight = if (poster) 5f else 2f
-        panel.requestLayout()
         list.adapter = adapter
     }
 
@@ -304,27 +354,31 @@ class MainActivity : Activity() {
         override fun getItemId(i: Int) = i.toLong()
         override fun getView(i: Int, old: View?, parentView: android.view.ViewGroup): View {
             val tall = poster
-            val cell = old as? LinearLayout ?: LinearLayout(this@MainActivity).apply {
-                orientation = if (tall) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(4), dp(4), dp(4), dp(4))
-                val image = ImageView(context).apply {
-                    setBackgroundColor(0x33FFFFFF)
-                    scaleType = if (tall) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
-                }
-                addView(image, if (tall) LinearLayout.LayoutParams(-1, dp(130))
-                    else LinearLayout.LayoutParams(dp(48), dp(34)))
+            val cell = old as? FrameLayout ?: FrameLayout(this@MainActivity).apply {
+                setBackgroundColor(0xFF16161A.toInt())
+                val image = ImageView(context)
                 val label = TextView(context).apply {
-                    setTextColor(Color.WHITE); textSize = if (tall) 11f else 13f
-                    setLines(2); ellipsize = android.text.TextUtils.TruncateAt.END
-                    setPadding(dp(6), dp(2), dp(2), 0)
+                    setTextColor(Color.WHITE); textSize = 11f; maxLines = 2
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    setPadding(dp(4), dp(3), dp(4), dp(3))
                 }
-                addView(label, LinearLayout.LayoutParams(-1, -2))
+                if (tall) {
+                    label.gravity = Gravity.CENTER; label.setBackgroundColor(0xC0000000.toInt())
+                    addView(image, FrameLayout.LayoutParams(-1, dp(150)))
+                    addView(label, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+                } else {
+                    addView(image, FrameLayout.LayoutParams(dp(56), dp(40), Gravity.CENTER_VERTICAL))
+                    label.setPadding(dp(64), dp(10), dp(4), dp(10))
+                    addView(label, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_VERTICAL))
+                }
             }
             val item = shown[i]
-            picture(cell.getChildAt(0) as ImageView, item.icon)
-            val star = if (item.url + item.series in favKeys) "★ " else ""
-            (cell.getChildAt(1) as TextView).text = if (tall) star + item.name else "${i + 1}  $star${item.name}"
+            val image = cell.getChildAt(0) as ImageView
+            image.scaleType = if (current == 1 || current == 2) ImageView.ScaleType.CENTER_CROP
+                else ImageView.ScaleType.FIT_CENTER
+            picture(image, item.icon)
+            (cell.getChildAt(1) as TextView).text =
+                if (item.url + item.series in favKeys) "★ ${item.name}" else item.name
             return cell
         }
     }
@@ -356,8 +410,8 @@ class MainActivity : Activity() {
     private fun setFull(value: Boolean) {
         full = value
         formatButton.visibility = if (value) View.VISIBLE else View.GONE
-        if (poster && !value) { player.stop(); playing = null }
-        stage.visibility = if (poster && !value) View.GONE else View.VISIBLE
+        if (!value) { player.stop(); playing = null }
+        stage.visibility = if (value) View.VISIBLE else View.GONE
         val visibility = if (value) View.GONE else View.VISIBLE
         panel.visibility = visibility; catList.visibility = visibility; toolbar.visibility = visibility
         if (value) video.requestFocus() else list.requestFocus()
@@ -365,7 +419,7 @@ class MainActivity : Activity() {
 
     private fun showHome() {
         request++; loading.visibility = View.GONE; endRefresh()
-        player.stop(); playing = null; setFull(false)
+        player.stop(); playing = null; setFull(false); updateTimes()
         browse.visibility = View.GONE; home.visibility = View.VISIBLE
     }
 
@@ -406,7 +460,7 @@ class MainActivity : Activity() {
     // All'avvio ricarica la lista salvata.
     private fun reload() {
         when (source) {
-            "x" -> fetch("live") {}
+            "x" -> fetch("live") { updated(0) }
             "m3u" -> load({ parse(get(pref("url"))) }) { playlist = it; say("Lista aggiornata") }
             "file" -> load({ readFile(Uri.parse(pref("file"))) }) { playlist = it; say("Lista aggiornata") }
         }
@@ -415,7 +469,7 @@ class MainActivity : Activity() {
     private fun section(i: Int) {
         current = i
         if (source.isEmpty()) { playlists(); return }
-        if (source == "x") { fetch(KINDS[i]) { show(TITLES[i], it) }; return }
+        if (source == "x") { fetch(KINDS[i]) { if (pref("upd$i${pref("nome")}").isEmpty()) updated(i); show(TITLES[i], it) }; return }
         val items = playlist.filter {
             val u = it.url.lowercase()
             val kind = when {
@@ -584,8 +638,9 @@ class MainActivity : Activity() {
     private fun JSONArray.objects() = (0 until length()).map { getJSONObject(it) }
 
     private fun download(kind: String): List<Item> {
-        val names = JSONArray(get(api("get_${kind}_categories"))).objects()
-            .associate { it.getString("category_id") to it.getString("category_name") }
+        val categories = JSONArray(get(api("get_${kind}_categories"))).objects()
+        catOrder[kind] = categories.map { it.getString("category_name") }
+        val names = categories.associate { it.getString("category_id") to it.getString("category_name") }
         val action = if (kind == "series") "get_series" else "get_${kind}_streams"
         return JSONArray(get(api(action))).objects().map {
             val g = names[it.optString("category_id")] ?: "Altro"
@@ -596,7 +651,8 @@ class MainActivity : Activity() {
                 else -> ""
             }
             Item(it.optString("name"), g, url, if (kind == "series") id else "",
-                it.optString(if (kind == "series") "cover" else "stream_icon"))
+                it.optString(if (kind == "series") "cover" else "stream_icon"),
+                it.optString(if (kind == "series") "last_modified" else "added").toLongOrNull() ?: 0L)
         }
     }
 
@@ -615,13 +671,13 @@ class MainActivity : Activity() {
     }
 
     private fun open(item: Item) {
+        remember(item)
         if (item.series.isEmpty()) {
-            if (poster) { play(item); setFull(true) }
-            else if (item == playing) setFull(true) else play(item)
+            play(item); setFull(true)
             return
         }
         val back = all
-        val heading = title.text.toString()
+        val previous = heading
         load({
             val seasons = JSONObject(get(api("get_series_info") + "&series_id=${item.series}")).getJSONObject("episodes")
             seasons.keys().asSequence().toList().flatMap { s ->
@@ -630,13 +686,13 @@ class MainActivity : Activity() {
                         stream("series", it.getString("id"), it.optString("container_extension", "mp4")))
                 }
             }
-        }) { show(item.name, it); parent = back; title.tag = heading; applyMode() }
+        }) { show(item.name, it); parent = back; title.tag = previous; applyMode() }
     }
 
     private fun show(heading: String, items: List<Item>) {
-        title.text = heading; all = items; parent = null; group = null
+        this.heading = heading; title.text = heading; all = items; parent = null; group = null
         home.visibility = View.GONE; browse.visibility = View.VISIBLE
-        search.setText(""); showCategories(); render(); applyMode(); list.requestFocus()
+        search.setText(""); search.visibility = View.GONE; catSearch.setText(""); fillCategories(); render(); applyMode(); list.requestFocus()
     }
 
     private fun favoriteItems(): List<Item> {
@@ -655,12 +711,12 @@ class MainActivity : Activity() {
             JSONObject().put("n", it.name).put("g", it.group).put("u", it.url).put("s", it.series).put("i", it.icon)
         }).toString())
         say(if (removed) "Rimosso dai preferiti" else "Aggiunto ai preferiti")
-        if (title.text.toString() == "Preferiti") all = items
+        if (heading == "Preferiti") all = items
         render()
     }
 
     private fun menu(item: Item) {
-        if (title.text.toString() == "Registrazioni") {
+        if (heading == "Registrazioni") {
             AlertDialog.Builder(this).setTitle("Eliminare la registrazione?")
                 .setPositiveButton("Elimina") { _, _ ->
                     player.stop(); playing = null
@@ -707,22 +763,64 @@ class MainActivity : Activity() {
             .map { Item(it.nameWithoutExtension, "Registrazioni", Uri.fromFile(it).toString()) })
     }
 
-    private var groups = listOf<String>()
+    private var groups = listOf<Triple<String?, String, Int>>()
+    private val catOrder = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
 
-    private fun showCategories() {
+    private fun recent(): List<String> {
+        val a = JSONArray(pref("recent").ifEmpty { "[]" })
+        return (0 until a.length()).map { a.getString(it) }
+    }
+    private fun remember(item: Item) {
+        val key = item.url + item.series
+        save("recent", JSONArray((listOf(key) + (recent() - key)).take(200)).toString())
+    }
+
+    private fun items(which: String?): List<Item> = when (which) {
+        null -> all.sortedBy { isAdult(it.group) }
+        "§fav" -> { val keys = favoriteItems().map { it.url + it.series }.toSet(); all.filter { it.url + it.series in keys } }
+        "§recent" -> { val byKey = all.associateBy { it.url + it.series }; recent().mapNotNull { byKey[it] }.take(30) }
+        "§new" -> all.filter { it.added > 0 }.sortedByDescending { it.added }.take(30)
+        else -> all.filter { it.group == which }
+    }
+
+    private fun fillCategories() {
         val counts = all.groupingBy { it.group }.eachCount()
-        val sorted = counts.keys.sorted().sortedBy { isAdult(it) }
-        groups = listOf("Tutte") + sorted
-        catList.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1,
-            listOf("Tutte (${all.size})") + sorted.map { "$it (${counts[it]})" })
+        val provider = if (source == "x" && current >= 0 && parent == null) catOrder[KINDS[current]].orEmpty() else listOf()
+        val names = (provider + all.map { it.group }).distinct().filter { it in counts }.sortedBy { isAdult(it) }
+        val special = mutableListOf<Triple<String?, String, Int>>(
+            Triple(null, "TUTTO", all.size),
+            Triple("§fav", "FAVORITI", items("§fav").size),
+            Triple("§recent", if (current == 0) "CRONOLOGIA CANALI" else "VISTI DI RECENTE", items("§recent").size))
+        if (current == 1 || current == 2) special.add(Triple("§new", "AGGIUNTO RECENTEMENTE", items("§new").size))
+        val q = catSearch.text.toString()
+        groups = (special + names.map { Triple<String?, String, Int>(it, it, counts[it] ?: 0) })
+            .filter { it.second.contains(q, true) }
+        catList.adapter = object : BaseAdapter() {
+            override fun getCount() = groups.size
+            override fun getItem(i: Int) = groups[i]
+            override fun getItemId(i: Int) = i.toLong()
+            override fun getView(i: Int, old: View?, p: android.view.ViewGroup): View {
+                val line = old as? LinearLayout ?: LinearLayout(this@MainActivity).apply {
+                    setPadding(dp(10), dp(11), dp(8), dp(11))
+                    addView(TextView(context).apply {
+                        setTextColor(Color.WHITE); textSize = 13f; setSingleLine()
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    }, LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(TextView(context).apply { setTextColor(Color.WHITE); textSize = 13f })
+                }
+                (line.getChildAt(0) as TextView).text = groups[i].second
+                (line.getChildAt(1) as TextView).text = groups[i].third.toString()
+                line.setBackgroundColor(if (groups[i].first == group) 0xFF8B0000.toInt() else Color.TRANSPARENT)
+                return line
+            }
+        }
     }
 
     private fun render() {
         val q = search.text.toString()
-        shown = all.filter { (group == null || it.group == group) && it.name.contains(q, true) }.sortedBy { isAdult(it.group) }
-        val fav = favoriteItems().map { it.url + it.series }.toSet()
+        shown = items(group).filter { it.name.contains(q, true) }
+        favKeys = favoriteItems().map { it.url + it.series }.toSet()
         val position = list.firstVisiblePosition
-        favKeys = fav
         adapter.notifyDataSetChanged()
         list.setSelection(position)
     }
