@@ -84,8 +84,10 @@ class MainActivity : Activity() {
         }
         buildHome()
         buildBrowse()
-        val root = FrameLayout(this).apply { setBackgroundColor(RED); fitsSystemWindows = true }
+        val root = FrameLayout(this).apply { background = Stripes(); fitsSystemWindows = true }
         root.addView(home); root.addView(browse)
+        buildLoading()
+        root.addView(loading, FrameLayout.LayoutParams(dp(360), -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
         setContentView(root)
         showHome()
         if (lists().isEmpty() && source.isNotEmpty()) storeList("Lista 1")
@@ -93,15 +95,19 @@ class MainActivity : Activity() {
         checkUpdate()
     }
 
-    private fun button(label: String, size: Float, action: () -> Unit) = Button(this).apply {
-        text = label; textSize = size; isAllCaps = false; setTextColor(RED)
-        fun shape(fill: Int, stroke: Int) = GradientDrawable().apply {
-            setColor(fill); cornerRadius = dp(10).toFloat(); setStroke(dp(4), stroke)
+    private fun shape(from: Int, to: Int, stroke: Int) =
+        GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(from, to)).apply {
+            cornerRadius = dp(12).toFloat(); setStroke(dp(if (stroke == Color.WHITE) 4 else 1), stroke)
         }
+
+    private fun button(label: String, size: Float, from: Int = 0xCC2B2B33.toInt(), to: Int = 0xCC0D0D10.toInt(),
+                       action: () -> Unit) = Button(this).apply {
+        text = label; textSize = size; isAllCaps = false; setTextColor(Color.WHITE)
+        setPadding(dp(4), 0, dp(4), 0)
         background = StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_focused), shape(Color.YELLOW, Color.BLACK))
-            addState(intArrayOf(android.R.attr.state_pressed), shape(Color.LTGRAY, Color.BLACK))
-            addState(intArrayOf(), shape(Color.WHITE, Color.WHITE))
+            addState(intArrayOf(android.R.attr.state_focused), shape(from, to, Color.WHITE))
+            addState(intArrayOf(android.R.attr.state_pressed), shape(to, from, Color.WHITE))
+            addState(intArrayOf(), shape(from, to, 0x55FFFFFF))
         }
         setOnClickListener { action() }
     }
@@ -115,20 +121,60 @@ class MainActivity : Activity() {
     private fun buildHome() {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
-            setPadding(dp(16), dp(12), dp(16), dp(12))
+            setPadding(dp(16), dp(8), dp(16), dp(8))
         }
+        val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         val logo = ImageView(this).apply { setImageResource(R.drawable.logo); adjustViewBounds = true }
-        box.addView(logo, LinearLayout.LayoutParams(-1, dp(120)))
-        box.addView(row(dp(110), button("TV", 24f) { section(0) }, button("Film", 24f) { section(1) },
-            button("Serie", 24f) { section(2) }, button("★ Preferiti", 18f) { favorites() }))
-        box.addView(row(dp(52), button("Playlist", 12f) { playlists() }, button("+ Xtream", 12f) { login() },
-            button("+ M3U", 12f) { askM3u() }, button("+ File", 12f) { pickFile() },
-            button("Registrazioni", 12f) { recordings() }, button("Ferma REC", 12f) { stopRecording() }))
+        top.addView(logo, LinearLayout.LayoutParams(dp(90), dp(64)))
+        top.addView(TextView(this).apply {
+            text = "  HYPER TV"; textSize = 24f; setTextColor(Color.WHITE)
+            setTypeface(null, android.graphics.Typeface.BOLD_ITALIC)
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        top.addView(TextClock(this).apply {
+            format24Hour = "HH:mm  dd/MM/yyyy"; format12Hour = "HH:mm  dd/MM/yyyy"
+            textSize = 14f; setTextColor(Color.WHITE)
+        })
+        top.addView(button("⟳", 24f) { refreshAll() }.apply { contentDescription = "Aggiorna liste" },
+            LinearLayout.LayoutParams(dp(56), dp(48)).apply { leftMargin = dp(12) })
+        box.addView(top)
+        box.addView(row(dp(140),
+            button("📺\nLIVE TV", 26f, 0xFFFF3B30.toInt(), 0xFF7A0000.toInt()) { section(0) },
+            button("🎬\nFILM", 26f, 0xFF3A3A44.toInt(), 0xFF101014.toInt()) { section(1) },
+            button("🎞\nSERIE", 26f, 0xFFB00000.toInt(), 0xFF2A0000.toInt()) { section(2) }))
+        box.addView(row(dp(44), button("★ Preferiti", 14f) { favorites() },
+            button("⏺ Registrazioni", 14f) { recordings() }, button("⏹ Ferma REC", 14f) { stopRecording() }))
+        box.addView(row(dp(44), button("☰ Playlist", 13f) { playlists() }, button("+ Xtream", 13f) { login() },
+            button("+ M3U", 13f) { askM3u() }, button("+ File", 13f) { pickFile() }))
         box.addView(TextView(this).apply {
-            text = "Developed by NON SI PUO' FARE"; textSize = 14f
-            setTextColor(Color.WHITE); gravity = Gravity.CENTER; setPadding(0, dp(12), 0, 0)
+            text = "Developed by NON SI PUO' FARE"; textSize = 12f
+            setTextColor(Color.WHITE); gravity = Gravity.CENTER
         })
         home = ScrollView(this).apply { isFillViewport = true; addView(box) }
+    }
+
+    private lateinit var loading: LinearLayout
+    private lateinit var loadingText: TextView
+    private lateinit var bar: ProgressBar
+
+    private fun buildLoading() {
+        loadingText = TextView(this).apply { setTextColor(Color.WHITE); gravity = Gravity.CENTER }
+        bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+        bar.progressTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+        bar.indeterminateTintList = bar.progressTintList
+        loading = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; visibility = View.GONE
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            background = shape(0xF0202026.toInt(), 0xF0000000.toInt(), Color.RED)
+            addView(loadingText); addView(bar, LinearLayout.LayoutParams(-1, -2))
+        }
+    }
+
+    // Percentuale se il server dichiara la dimensione, altrimenti i MB scaricati.
+    private fun progress(done: Long, total: Long) = runOnUiThread {
+        bar.isIndeterminate = total <= 0
+        if (total > 0) bar.progress = (done * 100 / total).toInt()
+        val mb = String.format("%.1f MB", done / 1048576.0)
+        loadingText.text = if (total > 0) "Download lista: ${bar.progress}%  ($mb)" else "Download lista: $mb"
     }
 
     private fun buildBrowse() {
@@ -159,8 +205,9 @@ class MainActivity : Activity() {
         }
         title.maxLines = 1
         toolbar = row(dp(44), title, button("Home", 12f) { showHome() },
-            button("Aggiorna", 12f) { refresh() }, button("Intero", 12f) { if (playing != null) setFull(true) },
+            button("Intero", 12f) { if (playing != null) setFull(true) },
             button("Formato", 12f) { chooseFormat() }, button("Ferma REC", 12f) { stopRecording() })
+        listOf<View>(catList, panel, toolbar).forEach { it.setBackgroundColor(0x99000000.toInt()) }
         val columns = LinearLayout(this)
         columns.addView(catList, LinearLayout.LayoutParams(0, -1, 1.3f))
         columns.addView(panel, LinearLayout.LayoutParams(0, -1, 2f))
@@ -207,7 +254,7 @@ class MainActivity : Activity() {
     }
 
     private fun showHome() {
-        request++
+        request++; loading.visibility = View.GONE
         player.stop(); playing = null; setFull(false)
         browse.visibility = View.GONE; home.visibility = View.VISIBLE
     }
@@ -303,7 +350,7 @@ class MainActivity : Activity() {
     }
 
     private fun forget() {
-        request++
+        request++; loading.visibility = View.GONE
         cache.clear(); playlist = listOf(); player.stop(); playing = null
     }
 
@@ -356,32 +403,39 @@ class MainActivity : Activity() {
         added("file", "File ${lists().size + 1}")
     }
 
-    private fun refresh() {
-        val i = current
-        when {
-            i < 0 -> say("Apri TV, Film o Serie per aggiornare")
-            source == "x" -> { cache.remove(KINDS[i]); section(i) }
-            source == "m3u" -> load({ parse(get(pref("url"))) }) { playlist = it; section(i) }
-            source == "file" -> load({ readFile(Uri.parse(pref("file"))) }) { playlist = it; section(i) }
-        }
-    }
-
     private fun <T> load(work: () -> T, done: (T) -> Unit) {
         val n = ++request
-        say("Caricamento...")
+        loadingText.text = "Connessione..."; bar.isIndeterminate = true
+        loading.visibility = View.VISIBLE
         thread {
             val result = runCatching(work)
             runOnUiThread {
+                if (n == request && !isDestroyed) loading.visibility = View.GONE
                 if (n == request && !isDestroyed)
                     result.mapCatching(done).onFailure { say("Caricamento non riuscito. Controlla i dati.") }
             }
         }
     }
 
-    private fun get(url: String): String {
+    private fun get(url: String, report: Boolean = true): String {
         val c = URL(url).openConnection() as HttpURLConnection
         c.connectTimeout = 15000; c.readTimeout = 60000
-        return c.inputStream.bufferedReader().use { it.readText() }
+        val total = c.contentLength.toLong()
+        val out = java.io.ByteArrayOutputStream()
+        c.inputStream.use { input ->
+            val buffer = ByteArray(65536)
+            var shownAt = 0L
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                out.write(buffer, 0, n)
+                if (report && System.currentTimeMillis() - shownAt > 200) {
+                    shownAt = System.currentTimeMillis()
+                    progress(out.size().toLong(), total)
+                }
+            }
+        }
+        return out.toString("UTF-8")
     }
 
     private fun readFile(uri: Uri) =
@@ -408,25 +462,38 @@ class MainActivity : Activity() {
         "$host/$kind/${Uri.encode(pref("utente"))}/${Uri.encode(pref("password"))}/$id.$ext"
     private fun JSONArray.objects() = (0 until length()).map { getJSONObject(it) }
 
+    private fun download(kind: String): List<Item> {
+        val names = JSONArray(get(api("get_${kind}_categories"))).objects()
+            .associate { it.getString("category_id") to it.getString("category_name") }
+        val action = if (kind == "series") "get_series" else "get_${kind}_streams"
+        return JSONArray(get(api(action))).objects().map {
+            val g = names[it.optString("category_id")] ?: "Altro"
+            val id = it.optString(if (kind == "series") "series_id" else "stream_id")
+            val url = when (kind) {
+                "live" -> stream("live", id, "m3u8")
+                "vod" -> stream("movie", id, it.optString("container_extension", "mp4"))
+                else -> ""
+            }
+            Item(it.optString("name"), g, url, if (kind == "series") id else "")
+        }
+    }
+
     private fun fetch(kind: String, done: (List<Item>) -> Unit) {
         val saved = cache[kind]
         if (saved != null) { done(saved); return }
-        load({
-            val names = JSONArray(get(api("get_${kind}_categories"))).objects()
-                .associate { it.getString("category_id") to it.getString("category_name") }
-            val action = if (kind == "series") "get_series" else "get_${kind}_streams"
-            JSONArray(get(api(action))).objects().map {
-                val g = names[it.optString("category_id")] ?: "Altro"
-                val id = it.optString(if (kind == "series") "series_id" else "stream_id")
-                val url = when (kind) {
-                    "live" -> stream("live", id, "m3u8")
-                    "vod" -> stream("movie", id, it.optString("container_extension", "mp4"))
-                    else -> ""
-                }
-                Item(it.optString("name"), g, url, if (kind == "series") id else "")
-            }
-        }) { cache[kind] = it; done(it) }
+        load({ download(kind) }) { cache[kind] = it; done(it) }
     }
+
+    private fun refreshAll() {
+        when (source) {
+            "" -> say("Prima aggiungi una playlist")
+            "x" -> load({ KINDS.associateWith { download(it) } }) { cache.clear(); cache.putAll(it); say("Liste aggiornate") }
+            else -> reload()
+        }
+    }
+
+    private val adult = Regex("adult|xxx|porn|erotic|18\\s*\\+|\\+\\s*18", RegexOption.IGNORE_CASE)
+    private fun isAdult(group: String) = adult.containsMatchIn(group)
 
     private fun play(item: Item) {
         playing = item
@@ -528,13 +595,16 @@ class MainActivity : Activity() {
     private var groups = listOf<String>()
 
     private fun showCategories() {
-        groups = listOf("Tutte") + all.map { it.group }.distinct().sorted()
-        catList.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, groups)
+        val counts = all.groupingBy { it.group }.eachCount()
+        val sorted = counts.keys.sorted().sortedBy { isAdult(it) }
+        groups = listOf("Tutte") + sorted
+        catList.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1,
+            listOf("Tutte (${all.size})") + sorted.map { "$it (${counts[it]})" })
     }
 
     private fun render() {
         val q = search.text.toString()
-        shown = all.filter { (group == null || it.group == group) && it.name.contains(q, true) }
+        shown = all.filter { (group == null || it.group == group) && it.name.contains(q, true) }.sortedBy { isAdult(it.group) }
         val fav = favoriteItems().map { it.url + it.series }.toSet()
         val position = list.firstVisiblePosition
         adapter.clear()
@@ -546,7 +616,7 @@ class MainActivity : Activity() {
         if (BuildConfig.REPO.isEmpty()) return
         thread {
             runCatching {
-                val r = JSONObject(get("https://api.github.com/repos/${BuildConfig.REPO}/releases/latest"))
+                val r = JSONObject(get("https://api.github.com/repos/${BuildConfig.REPO}/releases/latest", false))
                 val tag = r.getString("tag_name")
                 if (tag == "v${BuildConfig.VERSION_NAME}") return@thread
                 val apk = r.getJSONArray("assets").getJSONObject(0).getString("browser_download_url")
@@ -558,4 +628,31 @@ class MainActivity : Activity() {
             }
         }
     }
+}
+
+// Sfondo rosso con fasce diagonali in stile sportivo.
+class Stripes : android.graphics.drawable.Drawable() {
+    private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    override fun draw(canvas: android.graphics.Canvas) {
+        val w = bounds.width().toFloat()
+        val h = bounds.height().toFloat()
+        paint.shader = android.graphics.LinearGradient(0f, 0f, w, h,
+            intArrayOf(0xFF2A0000.toInt(), RED, 0xFF4A0000.toInt()), null, android.graphics.Shader.TileMode.CLAMP)
+        canvas.drawRect(bounds, paint)
+        paint.shader = null
+        fun band(x: Float, width: Float, color: Int) {
+            paint.color = color
+            val path = android.graphics.Path()
+            path.moveTo(x, h); path.lineTo(x + h * 0.7f, 0f)
+            path.lineTo(x + h * 0.7f + width, 0f); path.lineTo(x + width, h); path.close()
+            canvas.drawPath(path, paint)
+        }
+        band(w * 0.52f, w * 0.12f, 0x55000000)
+        band(w * 0.66f, w * 0.025f, 0x40FFFFFF)
+        band(w * 0.71f, w * 0.008f, 0x40FFFFFF)
+    }
+    override fun setAlpha(alpha: Int) {}
+    override fun setColorFilter(filter: android.graphics.ColorFilter?) {}
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity() = android.graphics.PixelFormat.OPAQUE
 }
