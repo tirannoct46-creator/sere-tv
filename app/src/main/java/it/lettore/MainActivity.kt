@@ -525,12 +525,34 @@ class MainActivity : Activity() {
         if (playlist.isEmpty()) reload() else show(TITLES[i], items)
     }
 
+    private fun addPassword(box: LinearLayout, field: EditText) {
+        var visible = false
+        val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        line.addView(field, LinearLayout.LayoutParams(0, -2, 1f))
+        val eye = button("", 1f) {}
+        fun update() {
+            field.transformationMethod = if (visible) null
+                else android.text.method.PasswordTransformationMethod.getInstance()
+            field.setSelection(field.text.length)
+            eye.foreground = Eye(visible)
+            eye.foregroundGravity = Gravity.FILL
+            eye.contentDescription = if (visible) "Nascondi password" else "Mostra password"
+        }
+        eye.setOnClickListener { visible = !visible; update() }
+        update()
+        line.addView(eye, LinearLayout.LayoutParams(dp(52), dp(44)))
+        box.addView(line)
+    }
+
     private fun ask(heading: String, fields: List<String>, done: (List<String>) -> Unit) {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val inputs = fields.map { f -> EditText(this).apply {
-            hint = f; setSingleLine()
+            hint = when (f) {
+                "nome" -> "Qualsiasi nome"; "utente" -> "Nome utente"; "password" -> "Password"
+                "server" -> "http://server:porta"; else -> "Indirizzo lista M3U"
+            }; setSingleLine()
             if (f == "password") inputType = 129
-            box.addView(this)
+            if (f == "password") addPassword(box, this) else box.addView(this)
         } }
         AlertDialog.Builder(this).setTitle(heading).setView(box).setPositiveButton("Salva") { _, _ ->
             val values = inputs.map { it.text.toString().trim() }
@@ -603,7 +625,7 @@ class MainActivity : Activity() {
         forget()
         save("source", type); storeList(name); reload()
     }
-    private fun login() = ask("Nuova playlist Xtream", listOf("nome", "server", "utente", "password")) {
+    private fun login() = ask("Nuova playlist Xtream", listOf("nome", "utente", "password", "server")) {
         added("x", it[0])
     }
     private fun askM3u() = ask("Nuova playlist M3U", listOf("nome", "url")) { added("m3u", it[0]) }
@@ -1029,4 +1051,29 @@ class Intro(context: android.content.Context, private val done: (View) -> Unit) 
         line(c, 0xFFCCCCCC.toInt(), 12f, 70f, -42f, 5f, -60f)
         c.restore()
     }
+}
+
+// Occhio (mostra) e occhio sbarrato (nascondi).
+class Eye(private val crossed: Boolean) : android.graphics.drawable.Drawable() {
+    private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+    override fun draw(canvas: android.graphics.Canvas) {
+        val u = minOf(bounds.width(), bounds.height()) / 24f
+        canvas.save()
+        canvas.translate(bounds.exactCenterX() - 12 * u, bounds.exactCenterY() - 12 * u)
+        paint.style = android.graphics.Paint.Style.STROKE
+        paint.strokeWidth = 1.7f * u
+        val path = android.graphics.Path()
+        path.moveTo(3 * u, 12 * u)
+        path.quadTo(12 * u, 3 * u, 21 * u, 12 * u)
+        path.quadTo(12 * u, 21 * u, 3 * u, 12 * u)
+        canvas.drawPath(path, paint)
+        if (crossed) canvas.drawLine(5 * u, 4 * u, 19 * u, 20 * u, paint)
+        paint.style = android.graphics.Paint.Style.FILL
+        canvas.drawCircle(12 * u, 12 * u, 3 * u, paint)
+        canvas.restore()
+    }
+    override fun setAlpha(alpha: Int) {}
+    override fun setColorFilter(filter: android.graphics.ColorFilter?) {}
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity() = android.graphics.PixelFormat.TRANSLUCENT
 }
