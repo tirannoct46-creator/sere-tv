@@ -1019,11 +1019,67 @@ class Intro(context: android.content.Context, private val done: (View) -> Unit) 
         if (!finished) postInvalidateOnAnimation()
     }
 
+    private fun fill(c: android.graphics.Canvas, top: Float, bottom: Float, vararg colors: Long) {
+        p.shader = android.graphics.LinearGradient(0f, top, 0f, bottom,
+            IntArray(colors.size) { colors[it].toInt() }, null, android.graphics.Shader.TileMode.CLAMP)
+        c.drawRect(0f, top, 800f, bottom, p)
+        p.shader = null
+    }
+
+    // Catena di colline che scorre: più è vicina, più è veloce e scura.
+    private fun hills(c: android.graphics.Canvas, t: Float, speed: Float, base: Float, high: Float, top: Long, low: Long) {
+        val path = android.graphics.Path()
+        path.moveTo(0f, 250f)
+        for (x in 0..800 step 8) {
+            val u = (x + t * speed) / 100f
+            val n = kotlin.math.sin(u * 0.9f) * 0.5f + kotlin.math.sin(u * 2.3f + 1) * 0.3f + kotlin.math.sin(u * 5.7f) * 0.08f
+            path.lineTo(x.toFloat(), base - high * (0.55f + n * 0.5f))
+        }
+        path.lineTo(800f, 250f); path.close()
+        p.shader = android.graphics.LinearGradient(0f, base - high, 0f, 250f, top.toInt(), low.toInt(),
+            android.graphics.Shader.TileMode.CLAMP)
+        c.drawPath(path, p)
+        p.shader = null
+    }
+
+    // Paesaggio al tramonto: cielo, sole, monti, mare, colline, cipressi e strada.
+    private fun landscape(c: android.graphics.Canvas, t: Float) {
+        fill(c, 0f, 200f, 0xFF1B2A55, 0xFF7A4E7E, 0xFFF08A5D, 0xFFFFD194)
+        p.shader = android.graphics.RadialGradient(590f, 150f, 110f, intArrayOf(0xFFFFF3C4.toInt(), 0x66FFB347, 0),
+            floatArrayOf(0.2f, 0.45f, 1f), android.graphics.Shader.TileMode.CLAMP)
+        c.drawCircle(590f, 150f, 110f, p)
+        p.shader = null
+        for (i in 0..6) {
+            val x = 900f - (t * 9 + i * 157) % 1050
+            val y = 30f + (i * 37) % 80
+            for (k in 0..4) box(c, x + k * 18, y - (k % 3) * 4, x + 70 + k * 22, y + 8 + (k % 2) * 3, 0x22FFE3D0, 9f)
+        }
+        hills(c, t, 8f, 205f, 105f, 0xFF6B5B8E, 0xFFB57F8F)
+        fill(c, 190f, 225f, 0xFFE8A27C, 0xFF3D5A80)
+        for (i in 0..24) {
+            val y = 194f + (i * 7) % 28
+            val x = 590f + kotlin.math.sin(i * 7.3f + t * 3) * (y - 185)
+            line(c, 0x99FFE0A3.toInt(), 1.5f, x - 9, y, x + 9, y)
+        }
+        hills(c, t, 40f, 250f, 55f, 0xFF4B5D3A, 0xFF2F3B26)
+        for (i in 0..9) {
+            val x = 880f - (t * 130 + i * 97) % 970
+            val h = 38f + (i * 17) % 30
+            shape(c, 0xFF17261A.toInt(), x, 246f - h, x + 7, 246f - h * 0.6f, x + 8, 240f, x - 8, 240f, x - 7, 246f - h * 0.6f)
+        }
+        fill(c, 244f, 262f, 0xFF8A6A45, 0xFF5C4A35)
+        fill(c, 262f, 360f, 0xFF55555C, 0xFF1C1C20)
+        line(c, 0xFFE8E8E8.toInt(), 3f, 0f, 268f, 800f, 268f)
+        for (i in 0..11) {
+            val x = 850f - (t * 420 + i * 80) % 900
+            box(c, x, 236f, x + 6, 264f, 0xFF9AA0A6.toInt())
+        }
+        box(c, 0f, 240f, 800f, 249f, 0xFFC7CCD1.toInt())
+        for (i in 0..8) { val x = 900f - (t * 600 + i * 120) % 1000; box(c, x, 344f, x + 60, 350f, 0xFFF2C14E.toInt()) }
+    }
+
     private fun scene(c: android.graphics.Canvas, t: Float) {
-        box(c, 0f, 0f, 800f, 250f, 0xFF2A0000.toInt())
-        box(c, 0f, 250f, 800f, 360f, 0xFF222226.toInt())
-        for (i in 0..8) { val x = 900f - (t * 600 + i * 120) % 1000; box(c, x, 310f, x + 60, 316f, Color.WHITE) }
-        for (i in 0..9) { val x = 900f - (t * 900 + i * 263) % 1100; box(c, x, 40f + i * 19, x + 90, 42f + i * 19, 0x55FFFFFF) }
+        landscape(c, t)
         // La moto entra, rallenta al centro, impenna e riparte.
         val x = when {
             t < 3f -> -250f + 520f * (1 - (1 - t / 3) * (1 - t / 3))
@@ -1031,6 +1087,33 @@ class Intro(context: android.content.Context, private val done: (View) -> Unit) 
             else -> 310f + (t - 7) * (t - 7) * 130
         }
         val lift = if (t in 6f..9f) -18f * minOf(1f, t - 6) else 0f
+        // Vento: forte quando entra e quando riparte, leggero al centro.
+        val wind = when {
+            t < 3f -> 1f - t / 4
+            t < 7f -> 0.25f
+            else -> minOf(1f, 0.25f + (t - 7))
+        }
+        fun alpha(value: Float, r: Int, g: Int, b: Int) = Color.argb((value * 255).toInt().coerceIn(0, 255), r, g, b)
+        // Scie d'aria ondulate dietro la moto.
+        for (i in 0..13) {
+            val phase = (t * 2.4f + i * 0.173f) % 1f
+            val length = 60 + 260 * wind * (0.5f + (i % 3) * 0.25f)
+            val sx = x - 30 - phase * 220 * wind
+            val sy = 160f + i * 10.5f
+            val wave = kotlin.math.sin(t * 14 + i) * 4
+            val color = if (i % 4 == 0) alpha(wind * (1 - phase), 255, 90, 80) else alpha(wind * (1 - phase) * 0.8f, 255, 255, 255)
+            line(c, color, 1.5f + i % 3, sx, sy, sx - length / 2, sy + wave, sx - length / 2, sy + wave, sx - length, sy)
+        }
+        // Polvere sollevata dalla ruota posteriore.
+        for (i in 0..11) {
+            val age = (t * 1.8f + i / 12f) % 1f
+            dot(c, x - 35 - age * 190, 334f - age * (18 + i % 4 * 9), 4 + age * 16, alpha(wind * (1 - age) * 0.45f, 200, 190, 180))
+        }
+        // Sagome sfocate: danno l'idea dello scatto.
+        for (i in 1..3) {
+            val back = x - i * 38 * wind
+            shape(c, alpha(wind * 0.22f / i, 229, 9, 20), back + 80, 208f, back + 185, 195f, back + 262, 222f, back + 105, 232f)
+        }
         c.save(); c.translate(x, 290f); c.rotate(lift, 0f, 0f)
         for (w in listOf(0f, 220f)) {
             dot(c, w, 0f, 48f, 0xFF050505.toInt()); dot(c, w, 0f, 34f, 0xFFCC0000.toInt()); dot(c, w, 0f, 29f, 0xFF111111.toInt())
